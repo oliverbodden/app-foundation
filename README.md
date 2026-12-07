@@ -61,6 +61,17 @@ Reacts breaks in confusing ways). Expo's SDK decides which React it supports, so
 upgrade Expo (`cd apps/mobile && npx expo install expo@latest --fix`), set `apps/web`'s
 `react`/`react-dom` to the same version.
 
+## Lot Planner (`/planner`)
+
+Search an address, trace your lot on Google's satellite view, and drag real-size items
+(shed, pool, patio…) into place. It shows lot area, side lengths, and how far the selected
+item is from the nearest lot line. Plans are saved in the browser for now.
+
+- UI: `apps/web/app/planner/`
+- Geometry (shared with the future mobile version): `packages/shared/src/planner.ts`
+- Needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` with the **Maps JavaScript API** and
+  **Geocoding API** enabled. Restrict the key to your site's domains in Google Cloud.
+
 ## Where to go next
 
 1. Auth: Supabase Auth, with a `user_id` column and per-user RLS policies replacing the demo ones.
