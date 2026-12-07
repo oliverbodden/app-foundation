@@ -45,6 +45,9 @@ export default function Home() {
   return (
     <main>
       <h1>App Foundation</h1>
+      <p>
+        <a href="/planner">Try the Lot Planner →</a>
+      </p>
       <p className="muted">Web · Next.js — same data and logic as the mobile app.</p>
 
       {!db ? (
