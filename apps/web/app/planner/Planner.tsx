@@ -6,7 +6,6 @@ import {
   areaSqFt,
   centroid,
   deleteProject,
-  distanceToPolygonFt,
   draftProject,
   edgeLengthsFt,
   itemCorners,
@@ -21,18 +20,17 @@ import {
   type Project,
 } from "@app/shared";
 import { loadGoogleMaps, onMapsAuthFailure, type MapsLibs } from "@/lib/googleMaps";
-import { boundsAround, fetchBuildings, type Building } from "@/lib/buildings";
+import { fetchArea, fetchPropertyAt, type Building, type Parcel, type PropertyAt } from "@/lib/buildings";
 import { ensureSession, getSupabase } from "@/lib/supabase";
 import styles from "./planner.module.css";
 
 const API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 const DEFAULT_VIEW = { center: { lat: 39.5, lng: -98.35 }, zoom: 4 }; // continental US
 const VIEW_KEY = "lotPlanner:view";
-const MIN_ZOOM_FOR_HOMES = 17;
-const AUTO_SELECT_RADIUS_FT = 80;
-// House outlines are off until we move to a reliable data source; the public
-// OpenStreetMap Overpass service blocks this kind of app traffic.
-const OUTLINES_ENABLED = false;
+const MIN_ZOOM_FOR_HOMES = 18;
+// House outlines + lot lines come from county GIS (Manatee County, FL for now).
+const OUTLINES_ENABLED = true;
+const COVERAGE_NOTE = "Automatic house outlines and lot lines cover Manatee County, FL so far.";
 
 const COLORS = {
   accent: "#e11d48",
@@ -42,7 +40,7 @@ const COLORS = {
 };
 
 type SaveState = "local" | "unsaved" | "saving" | "saved" | "error" | "offline";
-type HomesState = "zoom" | "loading" | "ready" | "error";
+type HomesState = "zoom" | "loading" | "ready" | "uncovered" | "error";
 
 const fmt = (n: number, digits = 0) =>
   n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -78,6 +76,8 @@ export default function Planner() {
   const itemPolysRef = useRef(new Map<string, google.maps.Polygon>());
   const buildingPolysRef = useRef(new Map<string, google.maps.Polygon>());
   const buildingsRef = useRef(new Map<string, Building>());
+  const parcelsRef = useRef(new Map<string, Parcel>());
+  const parcelPolysRef = useRef(new Map<string, google.maps.Polygon>());
   const fetchAbortRef = useRef<AbortController | null>(null);
   const tracingRef = useRef(false);
   const syncingLotRef = useRef(false); // true while we load a lot into the map ourselves
@@ -146,11 +146,17 @@ export default function Planner() {
 
   // ---------- Building outlines ----------
 
-  const addBuildings = useCallback((list: Building[]) => {
+  const addBuildings = useCallback((list: Building[], parcels: Parcel[] = []) => {
     let added = 0;
     for (const b of list) {
       if (!buildingsRef.current.has(b.ref)) {
         buildingsRef.current.set(b.ref, b);
+        added++;
+      }
+    }
+    for (const p of parcels) {
+      if (p.id && !parcelsRef.current.has(p.id)) {
+        parcelsRef.current.set(p.id, p);
         added++;
       }
     }
@@ -171,10 +177,10 @@ export default function Planner() {
     const ne = bounds.getNorthEast();
     const sw = bounds.getSouthWest();
     setHomesState("loading");
-    fetchBuildings({ south: sw.lat(), west: sw.lng(), north: ne.lat(), east: ne.lng() }, ctrl.signal)
-      .then((list) => {
-        addBuildings(list);
-        setHomesState("ready");
+    fetchArea({ south: sw.lat(), west: sw.lng(), north: ne.lat(), east: ne.lng() }, ctrl.signal)
+      .then((r) => {
+        addBuildings(r.buildings, r.parcels);
+        setHomesState(r.covered ? "ready" : "uncovered");
       })
       .catch(() => !ctrl.signal.aborted && setHomesState("error"));
   }, [addBuildings]);
@@ -206,18 +212,28 @@ export default function Planner() {
   }, []);
 
   const openBuilding = useCallback(
-    async (b: Building, knownAddress?: string | null) => {
+    async (b: Building, knownAddress?: string | null, knownParcel?: Parcel | null) => {
       const existing = projectsRef.current.find((p) => p.buildingRef === b.ref);
       if (existing) return openProject(existing);
+      let parcel = knownParcel ?? null;
+      if (knownParcel === undefined) {
+        try {
+          parcel = (await fetchPropertyAt(b.center)).parcel;
+        } catch {
+          parcel = null; // lot lines unavailable; the user can trace them
+        }
+      }
+      const address = parcel?.address ?? knownAddress ?? null;
       const draft = draftProject({
         center: b.center,
         buildingRef: b.ref,
         footprint: b.outline,
-        address: knownAddress ?? null,
-        name: knownAddress?.split(",")[0] ?? "My home",
+        lot: parcel?.outline ?? [],
+        address,
+        name: address?.split(",")[0] ?? "My home",
       });
       openProject(draft);
-      if (!knownAddress) {
+      if (!address) {
         const addr = await reverseGeocode(b.center);
         if (addr) {
           setActive((a) =>
@@ -355,6 +371,23 @@ export default function Planner() {
         clickable: !tracing,
       });
     }
+    // Lot lines of nearby parcels, faint and not clickable.
+    for (const [id, parcel] of parcelsRef.current) {
+      if (parcelPolysRef.current.has(id)) continue;
+      parcelPolysRef.current.set(
+        id,
+        new libs.Polygon({
+          map,
+          paths: parcel.outline,
+          strokeColor: "#ffffff",
+          strokeOpacity: 0.35,
+          strokeWeight: 1,
+          fillOpacity: 0,
+          clickable: false,
+          zIndex: 0,
+        }),
+      );
+    }
   }, [buildingsVersion, ready, projects, active?.buildingRef, hoverRef, tracing, openBuilding]);
 
   // ---------- Load the open home's lot + footprint into the map ----------
@@ -463,28 +496,29 @@ export default function Planner() {
     map.setCenter(loc);
     map.setZoom(20);
 
-    // Auto-select the house at that address.
-    let candidates: Building[] = [];
-    let outlinesFailed = false;
+    // Auto-select the house and lot at that address.
+    let prop: PropertyAt | null = null;
+    let lookupFailed = false;
     try {
-      if (OUTLINES_ENABLED) {
-        candidates = await fetchBuildings(boundsAround(loc, 90));
-        addBuildings(candidates);
-      }
+      prop = await fetchPropertyAt(loc);
     } catch {
-      outlinesFailed = true; // fall through to a plan without an outline
+      lookupFailed = true;
     }
-    const best = candidates
-      .map((b) => ({ b, d: distanceToPolygonFt(b.outline, loc) }))
-      .sort((x, y) => x.d - y.d)[0];
-    if (best && (best.d === 0 || best.d <= AUTO_SELECT_RADIUS_FT)) {
-      void openBuilding(best.b, formatted);
+    if (prop?.house) {
+      addBuildings([prop.house]);
+      void openBuilding(prop.house, formatted, prop.parcel);
+    } else if (prop?.parcel) {
+      const address = prop.parcel.address ?? formatted;
+      openProject(draftProject({ center: loc, address, name: address.split(",")[0], lot: prop.parcel.outline }));
+      setNotice("Found your lot lines, but no house outline is mapped on this lot yet.");
     } else {
       openProject(draftProject({ center: loc, address: formatted, name: formatted.split(",")[0] }));
-      if (OUTLINES_ENABLED) setNotice(
-        outlinesFailed
-          ? "House outlines couldn't be loaded right now, so this plan has no outline yet. You can still trace the lot and add items."
-          : "No house outline is mapped here yet, so this plan has no outline. You can still trace the lot and add items.",
+      setNotice(
+        lookupFailed
+          ? "Property records couldn't be loaded right now. You can still trace the lot and add items."
+          : prop && !prop.covered
+            ? `${COVERAGE_NOTE} You can still trace the lot and add items here.`
+            : "No property record matched this spot. You can still trace the lot and add items.",
       );
     }
   }
@@ -594,7 +628,9 @@ export default function Planner() {
         ? "Finding homes…"
         : homesState === "error"
           ? "Home outlines unavailable right now"
-          : "Tap a home to open it";
+          : homesState === "uncovered"
+            ? COVERAGE_NOTE
+            : "Tap a home to open it";
 
   const saveLabel: Record<SaveState, string> = {
     local: "Not saved",
