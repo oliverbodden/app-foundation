@@ -5,40 +5,41 @@ import {
   ITEM_PRESETS,
   areaSqFt,
   centroid,
+  deleteProject,
+  distanceToPolygonFt,
+  draftProject,
   edgeLengthsFt,
   itemCorners,
+  listProjects,
   newItem,
   perimeterFt,
   presetFor,
+  saveProject,
   setback,
   type LatLng,
   type PlannerItem,
+  type Project,
 } from "@app/shared";
 import { loadGoogleMaps, onMapsAuthFailure, type MapsLibs } from "@/lib/googleMaps";
+import { boundsAround, fetchBuildings, type Building } from "@/lib/buildings";
+import { ensureSession, getSupabase } from "@/lib/supabase";
 import styles from "./planner.module.css";
 
 const API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-const STORAGE_KEY = "lotPlanner:v1";
 const DEFAULT_VIEW = { center: { lat: 39.5, lng: -98.35 }, zoom: 4 }; // continental US
+const VIEW_KEY = "lotPlanner:view";
+const MIN_ZOOM_FOR_HOMES = 17;
+const AUTO_SELECT_RADIUS_FT = 80;
 
-type Saved = { lot: LatLng[]; items: PlannerItem[]; view?: { center: LatLng; zoom: number } };
+const COLORS = {
+  accent: "#3b82f6",
+  saved: "#22c55e",
+  outline: "#ffffff",
+  lot: "#facc15",
+};
 
-function loadSaved(): Saved | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Saved) : null;
-  } catch {
-    return null;
-  }
-}
-
-function save(data: Saved) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // Storage can be unavailable (private mode, embedded views). The plan still works for this visit.
-  }
-}
+type SaveState = "local" | "unsaved" | "saving" | "saved" | "error" | "offline";
+type HomesState = "zoom" | "loading" | "ready" | "error";
 
 const fmt = (n: number, digits = 0) =>
   n.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -46,52 +47,203 @@ const fmt = (n: number, digits = 0) =>
 const pathToLatLngs = (path: google.maps.MVCArray<google.maps.LatLng>): LatLng[] =>
   path.getArray().map((p) => ({ lat: p.lat(), lng: p.lng() }));
 
+function readView() {
+  try {
+    const raw = window.localStorage.getItem(VIEW_KEY);
+    return raw ? (JSON.parse(raw) as typeof DEFAULT_VIEW) : null;
+  } catch {
+    return null;
+  }
+}
+function writeView(v: typeof DEFAULT_VIEW) {
+  try {
+    window.localStorage.setItem(VIEW_KEY, JSON.stringify(v));
+  } catch {
+    /* storage unavailable; not important */
+  }
+}
+
 export default function Planner() {
+  // ---------- Refs to map objects ----------
   const mapDiv = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
   const libsRef = useRef<MapsLibs | null>(null);
   const geocoderRef = useRef<google.maps.Geocoder | null>(null);
-  const lotPolyRef = useRef<google.maps.Polygon | null>(null);
   const lotPathRef = useRef<google.maps.MVCArray<google.maps.LatLng> | null>(null);
+  const lotPolyRef = useRef<google.maps.Polygon | null>(null);
+  const footprintPolyRef = useRef<google.maps.Polygon | null>(null);
   const itemPolysRef = useRef(new Map<string, google.maps.Polygon>());
+  const buildingPolysRef = useRef(new Map<string, google.maps.Polygon>());
+  const buildingsRef = useRef(new Map<string, Building>());
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const tracingRef = useRef(false);
+  const syncingLotRef = useRef(false); // true while we load a lot into the map ourselves
 
+  // ---------- State ----------
   const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [mapError, setMapError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [address, setAddress] = useState("");
-  const [tracing, setTracing] = useState(false);
-  const [lot, setLot] = useState<LatLng[]>([]);
-  const [items, setItems] = useState<PlannerItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState({ ...DEFAULT_VIEW });
+  const [homesState, setHomesState] = useState<HomesState>("zoom");
+  const [buildingsVersion, setBuildingsVersion] = useState(0);
+  const [hoverRef, setHoverRef] = useState<string | null>(null);
 
-  // Keep the latest view so we can save it alongside the plan.
-  const viewRef = useRef(DEFAULT_VIEW);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [active, setActive] = useState<Project | null>(null);
+  const [activeVersion, setActiveVersion] = useState(0); // bumps when a different home is opened
+  const [dirty, setDirty] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("offline");
+  const [dbReady, setDbReady] = useState(false);
+  const [dbMessage, setDbMessage] = useState<string | null>(null);
+
+  const [tracing, setTracing] = useState(false);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false); // homes list on small screens
+
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+
+  // ---------- Editing helpers ----------
+
+  const edit = useCallback((patch: Partial<Project>) => {
+    setActive((a) => (a ? { ...a, ...patch } : a));
+    setDirty(true);
+  }, []);
+
+  const editItems = useCallback((fn: (items: PlannerItem[]) => PlannerItem[]) => {
+    setActive((a) => (a ? { ...a, items: fn(a.items) } : a));
+    setDirty(true);
+  }, []);
+
+  // ---------- Database: guest session + load saved homes ----------
+
+  useEffect(() => {
+    const db = getSupabase();
+    if (!db) {
+      setDbMessage("Saving is off: Supabase isn't configured for this site.");
+      return;
+    }
+    let cancelled = false;
+    ensureSession(db)
+      .then(() => listProjects(db))
+      .then((list) => {
+        if (cancelled) return;
+        setProjects(list);
+        setDbReady(true);
+        setSaveState("saved");
+      })
+      .catch((e: Error) => !cancelled && setDbMessage(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // ---------- Building outlines ----------
+
+  const addBuildings = useCallback((list: Building[]) => {
+    let added = 0;
+    for (const b of list) {
+      if (!buildingsRef.current.has(b.ref)) {
+        buildingsRef.current.set(b.ref, b);
+        added++;
+      }
+    }
+    if (added) setBuildingsVersion((v) => v + 1);
+  }, []);
+
+  const loadBuildingsInView = useCallback(() => {
+    const map = mapRef.current;
+    const bounds = map?.getBounds();
+    if (!map || !bounds || (map.getZoom() ?? 0) < MIN_ZOOM_FOR_HOMES) {
+      setHomesState("zoom");
+      return;
+    }
+    fetchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
+    const ne = bounds.getNorthEast();
+    const sw = bounds.getSouthWest();
+    setHomesState("loading");
+    fetchBuildings({ south: sw.lat(), west: sw.lng(), north: ne.lat(), east: ne.lng() }, ctrl.signal)
+      .then((list) => {
+        addBuildings(list);
+        setHomesState("ready");
+      })
+      .catch(() => !ctrl.signal.aborted && setHomesState("error"));
+  }, [addBuildings]);
+
+  // ---------- Opening homes ----------
+
+  const openProject = useCallback((p: Project, opts: { pan?: boolean } = {}) => {
+    setActive(p);
+    setActiveVersion((v) => v + 1);
+    setDirty(p.id === null);
+    setSaveState(p.id === null ? "unsaved" : "saved");
+    setSelectedItemId(null);
+    setDrawerOpen(false);
+    setNotice(null);
+    if (opts.pan && mapRef.current) {
+      mapRef.current.panTo(p.center);
+      if ((mapRef.current.getZoom() ?? 0) < 19) mapRef.current.setZoom(20);
+    }
+  }, []);
+
+  const reverseGeocode = useCallback(async (p: LatLng): Promise<string | null> => {
+    try {
+      const { results } = (await geocoderRef.current?.geocode({ location: p })) ?? { results: [] };
+      const street = results.find((r) => r.types.includes("street_address") || r.types.includes("premise"));
+      return (street ?? results[0])?.formatted_address ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const openBuilding = useCallback(
+    async (b: Building, knownAddress?: string | null) => {
+      const existing = projectsRef.current.find((p) => p.buildingRef === b.ref);
+      if (existing) return openProject(existing);
+      const draft = draftProject({
+        center: b.center,
+        buildingRef: b.ref,
+        footprint: b.outline,
+        address: knownAddress ?? null,
+        name: knownAddress?.split(",")[0] ?? "My home",
+      });
+      openProject(draft);
+      if (!knownAddress) {
+        const addr = await reverseGeocode(b.center);
+        if (addr) {
+          setActive((a) =>
+            a && a.id === null && a.buildingRef === b.ref
+              ? { ...a, address: addr, name: a.name === "My home" ? addr.split(",")[0] : a.name }
+              : a,
+          );
+        }
+      }
+    },
+    [openProject, reverseGeocode],
+  );
 
   // ---------- Map setup ----------
-
-  const watchLotPath = useCallback((path: google.maps.MVCArray<google.maps.LatLng>) => {
-    const sync = () => setLot(pathToLatLngs(path));
-    path.addListener("insert_at", sync);
-    path.addListener("set_at", sync);
-    path.addListener("remove_at", sync);
-  }, []);
 
   useEffect(() => {
     if (!API_KEY) return;
     let cancelled = false;
-    onMapsAuthFailure((msg) => !cancelled && setError(msg));
+    onMapsAuthFailure((msg) => !cancelled && setMapError(msg));
 
     loadGoogleMaps(API_KEY)
       .then((libs) => {
         if (cancelled || !mapDiv.current) return;
         libsRef.current = libs;
-        const saved = loadSaved();
-        const view = saved?.view ?? DEFAULT_VIEW;
-        viewRef.current = view;
+        const start = readView() ?? DEFAULT_VIEW;
+        setView(start);
 
         const map = new libs.Map(mapDiv.current, {
-          center: view.center,
-          zoom: view.zoom,
+          center: start.center,
+          zoom: start.zoom,
           mapTypeId: "satellite",
           tilt: 0,
           heading: 0,
@@ -101,90 +253,155 @@ export default function Planner() {
           mapTypeControl: false,
           clickableIcons: false,
           gestureHandling: "greedy",
+          zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
         });
         mapRef.current = map;
         geocoderRef.current = new libs.Geocoder();
 
-        // Give the outline an explicit (possibly empty) path so there's always
-        // something to add corners to and listen on.
-        const lotPath = new libs.MVCArray<google.maps.LatLng>(
-          (saved?.lot ?? []).map((p) => new libs.LatLng(p.lat, p.lng)),
-        );
-        const lotPoly = new libs.Polygon({
+        // Lot outline: an explicit (possibly empty) path we add corners to.
+        const lotPath = new libs.MVCArray<google.maps.LatLng>([]);
+        lotPathRef.current = lotPath;
+        lotPolyRef.current = new libs.Polygon({
           map,
-          // A list holding one outline, so an empty outline isn't ambiguous.
           paths: new libs.MVCArray<google.maps.MVCArray<google.maps.LatLng>>([lotPath]),
-          strokeColor: "#facc15",
+          strokeColor: COLORS.lot,
           strokeWeight: 3,
-          fillColor: "#facc15",
+          fillColor: COLORS.lot,
           fillOpacity: 0.08,
           editable: true,
           clickable: true,
-          zIndex: 1,
+          zIndex: 3,
         });
-        lotPolyRef.current = lotPoly;
-        lotPathRef.current = lotPath;
-        watchLotPath(lotPath);
+        const syncLot = () => {
+          if (syncingLotRef.current) return;
+          const lot = pathToLatLngs(lotPath);
+          setActive((a) => (a ? { ...a, lot } : a));
+          setDirty(true);
+        };
+        lotPath.addListener("insert_at", syncLot);
+        lotPath.addListener("set_at", syncLot);
+        lotPath.addListener("remove_at", syncLot);
+
+        // Highlighted outline of the open home.
+        footprintPolyRef.current = new libs.Polygon({
+          map,
+          strokeColor: COLORS.accent,
+          strokeWeight: 3,
+          fillColor: COLORS.accent,
+          fillOpacity: 0.18,
+          clickable: false,
+          zIndex: 2,
+        });
 
         map.addListener("click", (e: google.maps.MapMouseEvent) => {
-          if (tracingRef.current && e.latLng) {
-            lotPath.push(e.latLng);
-          } else {
-            setSelectedId(null);
-          }
-        });
-        map.addListener("idle", () => {
-          const c = map.getCenter();
-          if (c) viewRef.current = { center: { lat: c.lat(), lng: c.lng() }, zoom: map.getZoom() ?? 20 };
+          if (tracingRef.current && e.latLng) lotPath.push(e.latLng);
+          else setSelectedItemId(null);
         });
 
-        if (saved) {
-          setLot(saved.lot ?? []);
-          setItems(saved.items ?? []);
-        }
+        let idleTimer: number | undefined;
+        map.addListener("idle", () => {
+          const c = map.getCenter();
+          const v = { center: { lat: c?.lat() ?? 0, lng: c?.lng() ?? 0 }, zoom: map.getZoom() ?? 0 };
+          setView(v);
+          writeView(v);
+          window.clearTimeout(idleTimer);
+          idleTimer = window.setTimeout(loadBuildingsInView, 400);
+        });
+
         setReady(true);
       })
-      .catch((e: Error) => !cancelled && setError(e.message));
+      .catch((e: Error) => !cancelled && setMapError(e.message));
 
     return () => {
       cancelled = true;
+      fetchAbortRef.current?.abort();
     };
-  }, [watchLotPath]);
+  }, [loadBuildingsInView]);
 
-  // ---------- Keep item polygons in sync with state ----------
+  // ---------- Draw building outlines ----------
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const libs = libsRef.current;
+    if (!ready || !map || !libs) return;
+    const polys = buildingPolysRef.current;
+    const savedRefs = new Set(projects.map((p) => p.buildingRef).filter(Boolean));
+
+    for (const [ref, b] of buildingsRef.current) {
+      let poly = polys.get(ref);
+      if (!poly) {
+        poly = new libs.Polygon({ map, paths: b.outline, zIndex: 1 });
+        poly.addListener("click", () => {
+          const building = buildingsRef.current.get(ref);
+          if (building && !tracingRef.current) void openBuilding(building);
+        });
+        poly.addListener("mouseover", () => setHoverRef(ref));
+        poly.addListener("mouseout", () => setHoverRef((h) => (h === ref ? null : h)));
+        polys.set(ref, poly);
+      }
+      const isActive = active?.buildingRef === ref;
+      const isSaved = savedRefs.has(ref);
+      const isHover = hoverRef === ref;
+      poly.setOptions({
+        strokeColor: isActive ? COLORS.accent : isSaved ? COLORS.saved : COLORS.outline,
+        strokeOpacity: isActive || isSaved || isHover ? 1 : 0.55,
+        strokeWeight: isActive ? 0 : isSaved || isHover ? 2.5 : 1,
+        fillColor: isSaved ? COLORS.saved : COLORS.outline,
+        fillOpacity: isHover && !isActive ? 0.22 : isSaved ? 0.12 : 0.03,
+        clickable: !tracing,
+      });
+    }
+  }, [buildingsVersion, ready, projects, active?.buildingRef, hoverRef, tracing, openBuilding]);
+
+  // ---------- Load the open home's lot + footprint into the map ----------
+
+  useEffect(() => {
+    const lotPath = lotPathRef.current;
+    const libs = libsRef.current;
+    if (!ready || !lotPath || !libs) return;
+    const a = activeRef.current;
+    syncingLotRef.current = true;
+    lotPath.clear();
+    for (const p of a?.lot ?? []) lotPath.push(new libs.LatLng(p.lat, p.lng));
+    syncingLotRef.current = false;
+    footprintPolyRef.current?.setPaths(a?.footprint ?? []);
+    tracingRef.current = false;
+    setTracing(false);
+  }, [activeVersion, ready]);
+
+  // ---------- Draw items for the open home ----------
 
   useEffect(() => {
     const map = mapRef.current;
     const libs = libsRef.current;
     if (!ready || !map || !libs) return;
     const polys = itemPolysRef.current;
+    const items = active?.items ?? [];
 
     for (const item of items) {
       let poly = polys.get(item.id);
       if (!poly) {
-        poly = new libs.Polygon({ map, draggable: true, zIndex: 2 });
+        poly = new libs.Polygon({ map, draggable: true, zIndex: 4 });
         const id = item.id;
         const p = poly;
-        poly.addListener("mousedown", () => setSelectedId(id));
-        poly.addListener("click", () => setSelectedId(id));
+        poly.addListener("mousedown", () => setSelectedItemId(id));
         poly.addListener("dragend", () => {
           const center = centroid(pathToLatLngs(p.getPath()));
-          setItems((prev) => prev.map((it) => (it.id === id ? { ...it, center } : it)));
+          editItems((prev) => prev.map((it) => (it.id === id ? { ...it, center } : it)));
         });
         polys.set(item.id, poly);
       }
       const color = presetFor(item.type).color;
-      const selected = item.id === selectedId;
+      const selected = item.id === selectedItemId;
       poly.setOptions({
         paths: itemCorners(item),
         fillColor: color,
-        fillOpacity: selected ? 0.6 : 0.45,
+        fillOpacity: selected ? 0.7 : 0.5,
         strokeColor: selected ? "#ffffff" : color,
         strokeWeight: selected ? 3 : 1.5,
         clickable: !tracing,
       });
     }
-
     for (const [id, poly] of polys) {
       if (!items.some((it) => it.id === id)) {
         google.maps.event.clearInstanceListeners(poly);
@@ -192,13 +409,32 @@ export default function Planner() {
         polys.delete(id);
       }
     }
-  }, [items, selectedId, ready, tracing]);
+  }, [active?.items, selectedItemId, ready, tracing, editItems]);
 
-  // ---------- Save on every change ----------
+  // ---------- Autosave homes that already exist ----------
+
+  const persist = useCallback(async (p: Project) => {
+    const db = getSupabase();
+    if (!db || !dbReady) return;
+    setSaveState("saving");
+    try {
+      const saved = await saveProject(db, p);
+      setActive((a) => (a && (a.id === saved.id || a.id === null) ? { ...a, id: saved.id, updatedAt: saved.updatedAt } : a));
+      setProjects((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)]);
+      setDirty(false);
+      setSaveState("saved");
+    } catch (e) {
+      setSaveState("error");
+      setNotice(`Couldn't save: ${(e as Error).message}`);
+    }
+  }, [dbReady]);
 
   useEffect(() => {
-    if (ready) save({ lot, items, view: viewRef.current });
-  }, [lot, items, ready]);
+    if (!active?.id || !dirty || !dbReady) return;
+    setSaveState("unsaved");
+    const t = window.setTimeout(() => void persist(active), 1200);
+    return () => window.clearTimeout(t);
+  }, [active, dirty, dbReady, persist]);
 
   // ---------- Actions ----------
 
@@ -207,28 +443,55 @@ export default function Planner() {
     const geocoder = geocoderRef.current;
     const map = mapRef.current;
     if (!geocoder || !map || !address.trim()) return;
-    setError(null);
+    setNotice(null);
+    let loc: LatLng;
+    let formatted: string;
     try {
       const { results } = await geocoder.geocode({ address });
-      const loc = results[0]?.geometry.location;
-      if (!loc) throw new Error("Address not found");
-      map.setCenter(loc);
-      map.setZoom(20);
+      const r = results[0];
+      if (!r) throw new Error("not found");
+      loc = { lat: r.geometry.location.lat(), lng: r.geometry.location.lng() };
+      formatted = r.formatted_address;
     } catch {
-      setError("Couldn't find that address. Try adding the city and state.");
+      setNotice("Couldn't find that address. Try adding the city and state.");
+      return;
+    }
+    map.setCenter(loc);
+    map.setZoom(20);
+
+    // Auto-select the house at that address.
+    let candidates: Building[] = [];
+    try {
+      candidates = await fetchBuildings(boundsAround(loc, 90));
+      addBuildings(candidates);
+    } catch {
+      // Outline service unavailable; fall through to a plan without an outline.
+    }
+    const best = candidates
+      .map((b) => ({ b, d: distanceToPolygonFt(b.outline, loc) }))
+      .sort((x, y) => x.d - y.d)[0];
+    if (best && (best.d === 0 || best.d <= AUTO_SELECT_RADIUS_FT)) {
+      void openBuilding(best.b, formatted);
+    } else {
+      openProject(draftProject({ center: loc, address: formatted, name: formatted.split(",")[0] }));
+      setNotice("No house outline is mapped here yet, so this plan has no outline. You can still trace the lot and add items.");
     }
   }
 
+  function startHereDraft() {
+    const c = mapRef.current?.getCenter();
+    if (!c) return;
+    openProject(draftProject({ center: { lat: c.lat(), lng: c.lng() } }));
+  }
+
   function startTracing() {
-    const poly = lotPolyRef.current;
-    if (!poly) return;
-    if (lot.length > 0 && !window.confirm("Start over and trace a new lot outline?")) return;
+    if (!active) return;
+    if (active.lot.length > 0 && !window.confirm("Start over and trace a new lot outline?")) return;
     lotPathRef.current?.clear();
-    setLot([]);
-    setSelectedId(null);
+    setSelectedItemId(null);
     tracingRef.current = true;
     setTracing(true);
-    poly.setOptions({ clickable: false });
+    lotPolyRef.current?.setOptions({ clickable: false });
   }
 
   function finishTracing() {
@@ -244,236 +507,461 @@ export default function Planner() {
 
   function clearLot() {
     lotPathRef.current?.clear();
-    setLot([]);
   }
 
   function addItem(type: string) {
+    if (!active) return;
     const c = mapRef.current?.getCenter();
-    if (!c) return;
-    const item = newItem(type, { lat: c.lat(), lng: c.lng() });
-    setItems((prev) => [...prev, item]);
-    setSelectedId(item.id);
+    const center = c ? { lat: c.lat(), lng: c.lng() } : active.center;
+    const item = newItem(type, center); // appears in the middle of the map; drag it into place
+    editItems((prev) => [...prev, item]);
+    setSelectedItemId(item.id);
   }
 
   function updateSelected(patch: Partial<PlannerItem>) {
-    setItems((prev) => prev.map((it) => (it.id === selectedId ? { ...it, ...patch } : it)));
+    editItems((prev) => prev.map((it) => (it.id === selectedItemId ? { ...it, ...patch } : it)));
   }
 
   function duplicateSelected() {
-    const src = items.find((it) => it.id === selectedId);
+    const src = active?.items.find((it) => it.id === selectedItemId);
     if (!src) return;
     const copy: PlannerItem = {
       ...src,
       id: newItem(src.type, src.center).id,
-      center: { lat: src.center.lat - 0.00003, lng: src.center.lng + 0.00003 }, // nudge ~10 ft
+      center: { lat: src.center.lat - 0.00003, lng: src.center.lng + 0.00003 },
     };
-    setItems((prev) => [...prev, copy]);
-    setSelectedId(copy.id);
+    editItems((prev) => [...prev, copy]);
+    setSelectedItemId(copy.id);
   }
 
-  function deleteSelected() {
-    setItems((prev) => prev.filter((it) => it.id !== selectedId));
-    setSelectedId(null);
+  function removeSelected() {
+    editItems((prev) => prev.filter((it) => it.id !== selectedItemId));
+    setSelectedItemId(null);
   }
 
-  // ---------- Render ----------
+  async function saveNow() {
+    if (active) await persist(active);
+  }
 
-  const selected = items.find((it) => it.id === selectedId) ?? null;
-  const area = areaSqFt(lot);
-  const edges = edgeLengthsFt(lot);
-  const sb = selected ? setback(selected, lot) : null;
+  async function deleteActive() {
+    if (!active) return;
+    if (!window.confirm(`Delete "${active.name}"? This can't be undone.`)) return;
+    const db = getSupabase();
+    if (active.id && db) {
+      try {
+        await deleteProject(db, active.id);
+      } catch (e) {
+        setNotice(`Couldn't delete: ${(e as Error).message}`);
+        return;
+      }
+      setProjects((prev) => prev.filter((p) => p.id !== active.id));
+    }
+    closeActive();
+  }
+
+  function closeActive() {
+    setActive(null);
+    setActiveVersion((v) => v + 1);
+    setDirty(false);
+    setSelectedItemId(null);
+    setSaveState(dbReady ? "saved" : "offline");
+  }
+
+  // ---------- Derived values ----------
+
+  const selectedItem = active?.items.find((it) => it.id === selectedItemId) ?? null;
+  const lotArea = areaSqFt(active?.lot ?? []);
+  const homeArea = areaSqFt(active?.footprint ?? []);
+  const itemsArea = (active?.items ?? []).reduce((s, it) => s + it.widthFt * it.lengthFt, 0);
+  const sb = selectedItem && active ? setback(selectedItem, active.lot) : null;
+
+  const homesLabel =
+    homesState === "zoom"
+      ? "Zoom in to find homes"
+      : homesState === "loading"
+        ? "Finding homes…"
+        : homesState === "error"
+          ? "Home outlines unavailable right now"
+          : "Tap a home to open it";
+
+  const saveLabel: Record<SaveState, string> = {
+    local: "Not saved",
+    unsaved: active?.id ? "Saving soon…" : "Not saved yet",
+    saving: "Saving…",
+    saved: active?.id ? "All changes saved" : "Ready",
+    error: "Save failed",
+    offline: "Saving off",
+  };
 
   if (!API_KEY) {
     return (
-      <div className={styles.notice}>
+      <div className={styles.setup}>
         <h1>Lot Planner</h1>
         <p>
-          Google Maps isn&apos;t configured yet. Set <code>NEXT_PUBLIC_GOOGLE_MAPS_API_KEY</code> in{" "}
-          <code>apps/web/.env.local</code> (or in Vercel&apos;s environment variables) and reload.
+          Google Maps isn&apos;t configured yet. Set <code>NEXT_PUBLIC_GOOGLE_MAPS_API_KEY</code> and reload.
         </p>
       </div>
     );
   }
 
+  // ---------- Render ----------
+
   return (
-    <div className={styles.shell}>
-      <div className={styles.mapWrap}>
-        <div ref={mapDiv} className={styles.map} />
-        {tracing && (
-          <div className={styles.banner}>
-            Tap each corner of your lot. Drag the dots to adjust.
-            <span className={styles.bannerActions}>
-              <button type="button" onClick={undoPoint} className={styles.secondary}>
-                Undo
+    <div className={styles.app}>
+      {/* Top navigation */}
+      <header className={styles.topbar}>
+        <a href="/planner" className={styles.brand}>
+          <span className={styles.logo} aria-hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18">
+              <path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="currentColor" />
+            </svg>
+          </span>
+          Lot Planner
+        </a>
+        <nav className={styles.nav}>
+          <button type="button" className={styles.navLinkActive}>
+            Map
+          </button>
+          <button type="button" className={styles.navLink} onClick={() => setDrawerOpen((o) => !o)}>
+            My homes{projects.length ? ` (${projects.length})` : ""}
+          </button>
+        </nav>
+        <div className={styles.topRight}>
+          <span className={`${styles.pill} ${styles[`pill_${saveState}`] ?? ""}`}>{saveLabel[saveState]}</span>
+          <span className={styles.avatar} title="You're using a guest account on this browser">
+            Guest
+          </span>
+        </div>
+      </header>
+
+      <div className={styles.body}>
+        {/* Left: search + saved homes */}
+        <aside className={`${styles.sidebar} ${drawerOpen ? styles.sidebarOpen : ""}`}>
+          <form onSubmit={onSearch} className={styles.search}>
+            <svg viewBox="0 0 24 24" width="16" height="16" className={styles.searchIcon} aria-hidden>
+              <path
+                d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.2 4.2-1.4 1.4-4.2-4.2A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"
+                fill="currentColor"
+              />
+            </svg>
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Search an address"
+              aria-label="Address"
+              disabled={!ready}
+            />
+            <button type="submit" className={styles.primary} disabled={!ready}>
+              Go
+            </button>
+          </form>
+          {notice && <p className={styles.notice}>{notice}</p>}
+
+          <div className={styles.sideSection}>
+            <div className={styles.sideHeader}>
+              <h2>My homes</h2>
+              <button type="button" className={styles.linkButton} onClick={startHereDraft} disabled={!ready}>
+                + Start here
               </button>
-              <button type="button" onClick={finishTracing}>
-                Done
-              </button>
+            </div>
+            {dbMessage && <p className={styles.warn}>{dbMessage}</p>}
+            {projects.length === 0 ? (
+              <p className={styles.empty}>
+                Search an address or tap a home on the map. Saved homes show up here.
+              </p>
+            ) : (
+              <ul className={styles.homeList}>
+                {projects.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      className={`${styles.homeRow} ${active?.id === p.id ? styles.homeRowActive : ""}`}
+                      onClick={() => openProject(p, { pan: true })}
+                    >
+                      <span className={styles.homeIcon} aria-hidden>
+                        ⌂
+                      </span>
+                      <span className={styles.homeText}>
+                        <strong>{p.name}</strong>
+                        <span>{p.address ?? "No address"}</span>
+                      </span>
+                      <span className={styles.homeMeta}>{p.items.length} items</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className={styles.legend}>
+            <span>
+              <i style={{ borderColor: COLORS.outline }} /> Home
+            </span>
+            <span>
+              <i style={{ borderColor: COLORS.saved, background: "rgba(34,197,94,.25)" }} /> Saved
+            </span>
+            <span>
+              <i style={{ borderColor: COLORS.accent, background: "rgba(59,130,246,.3)" }} /> Open
+            </span>
+            <span>
+              <i style={{ borderColor: COLORS.lot }} /> Lot
             </span>
           </div>
-        )}
-        {!ready && (
-          <div className={styles.loading}>{error ? <p className={styles.mapError}>{error}</p> : "Loading map…"}</div>
-        )}
+        </aside>
+
+        {/* Center: framed map */}
+        <main className={styles.stage}>
+          <div className={styles.mapFrame}>
+            <div ref={mapDiv} className={styles.map} />
+
+            {!ready && (
+              <div className={styles.mapOverlay}>
+                {mapError ? <p className={styles.mapError}>{mapError}</p> : <span className={styles.spinner} />}
+              </div>
+            )}
+            {ready && mapError && <div className={styles.mapToast}>{mapError}</div>}
+
+            {ready && !active && (
+              <div className={styles.hint}>
+                <span className={styles.hintDot} />
+                {homesLabel}
+              </div>
+            )}
+
+            {tracing && (
+              <div className={styles.traceBar}>
+                <span>Tap each corner of the lot. Drag the dots to adjust.</span>
+                <span className={styles.traceActions}>
+                  <button type="button" onClick={undoPoint} className={styles.ghostDark}>
+                    Undo
+                  </button>
+                  <button type="button" onClick={finishTracing} className={styles.primary}>
+                    Done
+                  </button>
+                </span>
+              </div>
+            )}
+
+            {/* Right: the open home */}
+            {active && (
+              <section className={styles.inspector} aria-label="Home details">
+                <div className={styles.inspectorHead}>
+                  <div className={styles.inspectorTitle}>
+                    <input
+                      className={styles.titleInput}
+                      value={active.name}
+                      onChange={(e) => edit({ name: e.target.value })}
+                      aria-label="Home name"
+                    />
+                    <span className={styles.subtle}>{active.address ?? "Address unknown"}</span>
+                  </div>
+                  <button type="button" className={styles.iconButton} onClick={closeActive} aria-label="Close">
+                    ×
+                  </button>
+                </div>
+
+                <div className={styles.statGrid}>
+                  <div className={styles.stat}>
+                    <span>House</span>
+                    <strong>{homeArea ? `${fmt(homeArea)} ft²` : "—"}</strong>
+                  </div>
+                  <div className={styles.stat}>
+                    <span>Lot</span>
+                    <strong>{lotArea ? `${fmt(lotArea)} ft²` : "—"}</strong>
+                  </div>
+                  <div className={styles.stat}>
+                    <span>Planned</span>
+                    <strong>{itemsArea ? `${fmt(itemsArea)} ft²` : "—"}</strong>
+                  </div>
+                </div>
+
+                <div className={styles.inspectorBody}>
+                  <div className={styles.block}>
+                    <div className={styles.blockHead}>
+                      <h3>Lot</h3>
+                      <span className={styles.blockActions}>
+                        {!tracing && (
+                          <button type="button" className={styles.ghost} onClick={startTracing}>
+                            {active.lot.length ? "Retrace" : "Trace lot"}
+                          </button>
+                        )}
+                        {active.lot.length > 0 && !tracing && (
+                          <button type="button" className={styles.ghost} onClick={clearLot}>
+                            Clear
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    {active.lot.length >= 3 ? (
+                      <p className={styles.subtle}>
+                        {fmt(lotArea / 43_560, 2)} acres · perimeter {fmt(perimeterFt(active.lot))} ft · sides{" "}
+                        {edgeLengthsFt(active.lot)
+                          .map((l) => fmt(l))
+                          .join(" / ")}{" "}
+                        ft
+                      </p>
+                    ) : (
+                      <p className={styles.subtle}>Trace the property line to see lot size and setbacks.</p>
+                    )}
+                  </div>
+
+                  <div className={styles.block}>
+                    <h3>Add to the plan</h3>
+                    <div className={styles.chips}>
+                      {ITEM_PRESETS.map((p) => (
+                        <button
+                          key={p.type}
+                          type="button"
+                          className={styles.chip}
+                          onClick={() => addItem(p.type)}
+                          disabled={tracing}
+                        >
+                          <span className={styles.swatch} style={{ background: p.color }} />
+                          <span>{p.label}</span>
+                          <span className={styles.chipSize}>
+                            {p.widthFt}×{p.lengthFt}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedItem && (
+                    <div className={`${styles.block} ${styles.editor}`}>
+                      <div className={styles.blockHead}>
+                        <h3>
+                          <span className={styles.swatch} style={{ background: presetFor(selectedItem.type).color }} />{" "}
+                          Edit item
+                        </h3>
+                        <span className={styles.blockActions}>
+                          <button type="button" className={styles.ghost} onClick={duplicateSelected}>
+                            Duplicate
+                          </button>
+                          <button type="button" className={styles.ghostDanger} onClick={removeSelected}>
+                            Remove
+                          </button>
+                        </span>
+                      </div>
+                      <label className={styles.field}>
+                        <span>Name</span>
+                        <input value={selectedItem.label} onChange={(e) => updateSelected({ label: e.target.value })} />
+                      </label>
+                      <div className={styles.fieldRow}>
+                        <label className={styles.field}>
+                          <span>Width (ft)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            step={0.5}
+                            value={selectedItem.widthFt}
+                            onChange={(e) => updateSelected({ widthFt: Math.max(1, Number(e.target.value) || 1) })}
+                          />
+                        </label>
+                        <label className={styles.field}>
+                          <span>Length (ft)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            step={0.5}
+                            value={selectedItem.lengthFt}
+                            onChange={(e) => updateSelected({ lengthFt: Math.max(1, Number(e.target.value) || 1) })}
+                          />
+                        </label>
+                      </div>
+                      <label className={styles.field}>
+                        <span>Rotation · {selectedItem.rotationDeg}°</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={359}
+                          value={selectedItem.rotationDeg}
+                          onChange={(e) => updateSelected({ rotationDeg: Number(e.target.value) })}
+                        />
+                      </label>
+                      <p className={styles.subtle}>
+                        {fmt(selectedItem.widthFt * selectedItem.lengthFt)} ft²
+                        {sb &&
+                          (sb.inside ? (
+                            <> · {fmt(sb.nearestFt, 1)} ft from the nearest lot line</>
+                          ) : (
+                            <span className={styles.danger}> · extends past the lot line</span>
+                          ))}
+                      </p>
+                    </div>
+                  )}
+
+                  {active.items.length > 0 && (
+                    <div className={styles.block}>
+                      <h3>In this plan ({active.items.length})</h3>
+                      <ul className={styles.itemList}>
+                        {active.items.map((it) => (
+                          <li key={it.id}>
+                            <button
+                              type="button"
+                              className={`${styles.itemRow} ${it.id === selectedItemId ? styles.itemRowActive : ""}`}
+                              onClick={() => {
+                                setSelectedItemId(it.id);
+                                mapRef.current?.panTo(it.center);
+                              }}
+                            >
+                              <span className={styles.swatch} style={{ background: presetFor(it.type).color }} />
+                              <span>{it.label}</span>
+                              <span className={styles.chipSize}>
+                                {it.widthFt}×{it.lengthFt} ft
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className={styles.block}>
+                    <h3>Notes</h3>
+                    <textarea
+                      className={styles.notes}
+                      value={active.notes}
+                      onChange={(e) => edit({ notes: e.target.value })}
+                      placeholder="Ideas, quotes, HOA rules…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+
+                <div className={styles.inspectorFoot}>
+                  {active.id ? (
+                    <span className={styles.subtle}>{saveLabel[saveState]}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.primary}
+                      onClick={saveNow}
+                      disabled={!dbReady || saveState === "saving"}
+                      title={dbReady ? "" : dbMessage ?? ""}
+                    >
+                      {saveState === "saving" ? "Saving…" : "Save home"}
+                    </button>
+                  )}
+                  <button type="button" className={styles.ghostDanger} onClick={deleteActive}>
+                    {active.id ? "Delete" : "Discard"}
+                  </button>
+                </div>
+              </section>
+            )}
+          </div>
+        </main>
       </div>
 
-      <aside className={styles.panel}>
-        <h1 className={styles.title}>Lot Planner</h1>
-
-        <form onSubmit={onSearch} className={styles.search}>
-          <input
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder="Search an address"
-            aria-label="Address"
-          />
-          <button type="submit">Go</button>
-        </form>
-        {error && <p className={styles.error}>{error}</p>}
-
-        <section className={styles.section}>
-          <h2>Lot</h2>
-          {lot.length >= 3 ? (
-            <>
-              <p className={styles.stat}>
-                <strong>{fmt(area)}</strong> sq ft · {fmt(area / 43_560, 2)} acres
-              </p>
-              <p className={styles.muted}>
-                Perimeter {fmt(perimeterFt(lot))} ft · sides {edges.map((l) => fmt(l)).join(" / ")} ft
-              </p>
-            </>
-          ) : (
-            <p className={styles.muted}>Outline your property to see its size and setbacks.</p>
-          )}
-          <div className={styles.row}>
-            {!tracing && (
-              <button type="button" onClick={startTracing} disabled={!ready}>
-                {lot.length ? "Retrace lot" : "Trace lot"}
-              </button>
-            )}
-            {lot.length > 0 && !tracing && (
-              <button type="button" onClick={clearLot} className={styles.secondary}>
-                Clear
-              </button>
-            )}
-          </div>
-        </section>
-
-        <section className={styles.section}>
-          <h2>Add to the map</h2>
-          <div className={styles.chips}>
-            {ITEM_PRESETS.map((p) => (
-              <button
-                key={p.type}
-                type="button"
-                className={styles.chip}
-                style={{ borderColor: p.color }}
-                onClick={() => addItem(p.type)}
-                disabled={!ready || tracing}
-              >
-                <span className={styles.swatch} style={{ background: p.color }} />
-                {p.label}
-                <span className={styles.muted}>
-                  {p.widthFt}×{p.lengthFt}
-                </span>
-              </button>
-            ))}
-          </div>
-          <p className={styles.muted}>Items appear in the middle of the map. Drag them into place.</p>
-        </section>
-
-        {selected && (
-          <section className={styles.section}>
-            <h2>Selected</h2>
-            <label className={styles.field}>
-              Name
-              <input value={selected.label} onChange={(e) => updateSelected({ label: e.target.value })} />
-            </label>
-            <div className={styles.row}>
-              <label className={styles.field}>
-                Width (ft)
-                <input
-                  type="number"
-                  min={1}
-                  step={0.5}
-                  value={selected.widthFt}
-                  onChange={(e) => updateSelected({ widthFt: Math.max(1, Number(e.target.value) || 1) })}
-                />
-              </label>
-              <label className={styles.field}>
-                Length (ft)
-                <input
-                  type="number"
-                  min={1}
-                  step={0.5}
-                  value={selected.lengthFt}
-                  onChange={(e) => updateSelected({ lengthFt: Math.max(1, Number(e.target.value) || 1) })}
-                />
-              </label>
-            </div>
-            <label className={styles.field}>
-              Rotation: {selected.rotationDeg}°
-              <input
-                type="range"
-                min={0}
-                max={359}
-                value={selected.rotationDeg}
-                onChange={(e) => updateSelected({ rotationDeg: Number(e.target.value) })}
-              />
-            </label>
-            <p className={styles.stat}>
-              {fmt(selected.widthFt * selected.lengthFt)} sq ft
-              {sb && (
-                <>
-                  {" · "}
-                  {sb.inside ? (
-                    <>{fmt(sb.nearestFt, 1)} ft from the nearest lot line</>
-                  ) : (
-                    <span className={styles.error}>extends past the lot line</span>
-                  )}
-                </>
-              )}
-            </p>
-            <div className={styles.row}>
-              <button type="button" onClick={duplicateSelected} className={styles.secondary}>
-                Duplicate
-              </button>
-              <button type="button" onClick={deleteSelected} className={styles.danger}>
-                Remove
-              </button>
-            </div>
-          </section>
-        )}
-
-        {items.length > 0 && (
-          <section className={styles.section}>
-            <h2>On the map ({items.length})</h2>
-            <ul className={styles.list}>
-              {items.map((it) => (
-                <li
-                  key={it.id}
-                  className={it.id === selectedId ? styles.activeItem : undefined}
-                  onClick={() => {
-                    setSelectedId(it.id);
-                    mapRef.current?.panTo(it.center);
-                  }}
-                >
-                  <span className={styles.swatch} style={{ background: presetFor(it.type).color }} />
-                  {it.label}
-                  <span className={styles.muted}>
-                    {it.widthFt}×{it.lengthFt} ft
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        <p className={styles.footnote}>
-          Satellite images can be off by a few feet, and lot lines here are your own tracing. Check official
-          property lines and setback rules before you build.
-        </p>
-      </aside>
+      {/* Bottom status bar */}
+      <footer className={styles.statusbar}>
+        <span>
+          {view.center.lat.toFixed(5)}, {view.center.lng.toFixed(5)} · zoom {view.zoom}
+        </span>
+        <span className={styles.statusMid}>
+          {homesState === "ready" ? `${fmt(buildingsRef.current.size)} homes outlined nearby` : homesLabel}
+        </span>
+        <span className={styles.attrib}>Imagery © Google · Outlines © OpenStreetMap contributors</span>
+      </footer>
     </div>
   );
 }

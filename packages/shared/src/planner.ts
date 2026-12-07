@@ -179,6 +179,27 @@ export function setback(item: PlannerItem, lot: LatLng[]): Setback | null {
   return { nearestFt: mToFt(best), inside };
 }
 
+/** True when the point is inside the polygon. */
+export function containsPoint(poly: LatLng[], p: LatLng): boolean {
+  if (poly.length < 3) return false;
+  const o = poly[0];
+  return pointInPolygon(toLocal(p, o), poly.map((q) => toLocal(q, o)));
+}
+
+/** Distance in feet from a point to a polygon's outline (0 when inside). */
+export function distanceToPolygonFt(poly: LatLng[], p: LatLng): number {
+  if (poly.length === 0) return Infinity;
+  if (containsPoint(poly, p)) return 0;
+  const o = p;
+  const pts = poly.map((q) => toLocal(q, o));
+  const origin = { x: 0, y: 0 };
+  let best = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    best = Math.min(best, pointSegmentDist(origin, pts[i], pts[(i + 1) % pts.length]));
+  }
+  return mToFt(best);
+}
+
 export function newItem(type: string, center: LatLng): PlannerItem {
   const p = presetFor(type);
   return {
