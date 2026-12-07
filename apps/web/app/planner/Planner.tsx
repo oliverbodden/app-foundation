@@ -30,6 +30,9 @@ const DEFAULT_VIEW = { center: { lat: 39.5, lng: -98.35 }, zoom: 4 }; // contine
 const VIEW_KEY = "lotPlanner:view";
 const MIN_ZOOM_FOR_HOMES = 17;
 const AUTO_SELECT_RADIUS_FT = 80;
+// House outlines are off until we move to a reliable data source; the public
+// OpenStreetMap Overpass service blocks this kind of app traffic.
+const OUTLINES_ENABLED = false;
 
 const COLORS = {
   accent: "#e11d48",
@@ -155,6 +158,7 @@ export default function Planner() {
   }, []);
 
   const loadBuildingsInView = useCallback(() => {
+    if (!OUTLINES_ENABLED) return;
     const map = mapRef.current;
     const bounds = map?.getBounds();
     if (!map || !bounds || (map.getZoom() ?? 0) < MIN_ZOOM_FOR_HOMES) {
@@ -463,8 +467,10 @@ export default function Planner() {
     let candidates: Building[] = [];
     let outlinesFailed = false;
     try {
-      candidates = await fetchBuildings(boundsAround(loc, 90));
-      addBuildings(candidates);
+      if (OUTLINES_ENABLED) {
+        candidates = await fetchBuildings(boundsAround(loc, 90));
+        addBuildings(candidates);
+      }
     } catch {
       outlinesFailed = true; // fall through to a plan without an outline
     }
@@ -475,7 +481,7 @@ export default function Planner() {
       void openBuilding(best.b, formatted);
     } else {
       openProject(draftProject({ center: loc, address: formatted, name: formatted.split(",")[0] }));
-      setNotice(
+      if (OUTLINES_ENABLED) setNotice(
         outlinesFailed
           ? "House outlines couldn't be loaded right now, so this plan has no outline yet. You can still trace the lot and add items."
           : "No house outline is mapped here yet, so this plan has no outline. You can still trace the lot and add items.",
@@ -580,8 +586,9 @@ export default function Planner() {
   const itemsArea = (active?.items ?? []).reduce((s, it) => s + it.widthFt * it.lengthFt, 0);
   const sb = selectedItem && active ? setback(selectedItem, active.lot) : null;
 
-  const homesLabel =
-    homesState === "zoom"
+  const homesLabel = !OUTLINES_ENABLED
+    ? "Search an address to start a plan"
+    : homesState === "zoom"
       ? "Zoom in to find homes"
       : homesState === "loading"
         ? "Finding homes…"
