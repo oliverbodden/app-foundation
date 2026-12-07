@@ -32,7 +32,7 @@ const MIN_ZOOM_FOR_HOMES = 17;
 const AUTO_SELECT_RADIUS_FT = 80;
 
 const COLORS = {
-  accent: "#3b82f6",
+  accent: "#e11d48",
   saved: "#22c55e",
   outline: "#ffffff",
   lot: "#facc15",
@@ -695,13 +695,13 @@ export default function Planner() {
 
           <div className={styles.legend}>
             <span>
-              <i style={{ borderColor: COLORS.outline }} /> Home
+              <i style={{ borderColor: "#9ca3af" }} /> Home
             </span>
             <span>
               <i style={{ borderColor: COLORS.saved, background: "rgba(34,197,94,.25)" }} /> Saved
             </span>
             <span>
-              <i style={{ borderColor: COLORS.accent, background: "rgba(59,130,246,.3)" }} /> Open
+              <i style={{ borderColor: COLORS.accent, background: "rgba(225,29,72,.25)" }} /> Open
             </span>
             <span>
               <i style={{ borderColor: COLORS.lot }} /> Lot
