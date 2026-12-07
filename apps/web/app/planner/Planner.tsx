@@ -105,6 +105,10 @@ export default function Planner() {
   const [tracing, setTracing] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false); // homes list on small screens
+  const [panelOpen, setPanelOpen] = useState(true); // home panel expanded vs. just its title bar
+  const panelOpenRef = useRef(panelOpen);
+  panelOpenRef.current = panelOpen;
+  const maxZoomCache = useRef(new Map<string, number>());
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -211,17 +215,34 @@ export default function Planner() {
     if (!map) return;
     const pts = [...p.lot, ...p.footprint, ...p.items.map((i) => i.center)];
     const mobile = window.matchMedia("(max-width: 860px)").matches;
+    const open = panelOpenRef.current;
     const h = mapDiv.current?.getBoundingClientRect().height ?? 600;
+    // Leave just enough room for the floating buttons and the panel.
     const padding = mobile
-      ? { top: 64, left: 20, right: 20, bottom: Math.round(h * 0.66) }
-      : { top: 76, left: 40, right: 412, bottom: 40 };
+      ? { top: 60, left: 12, right: 12, bottom: open ? Math.round(h * 0.62) : 76 }
+      : { top: 64, left: 24, right: open ? 384 : 24, bottom: open ? 24 : 80 };
+
+    // Deepest zoom with satellite photos at this spot (cached per area).
+    const key = `${p.center.lat.toFixed(3)},${p.center.lng.toFixed(3)}`;
+    const capZoom = () => {
+      const max = maxZoomCache.current.get(key) ?? 21;
+      if ((map.getZoom() ?? 0) > max) map.setZoom(max);
+    };
+    if (!maxZoomCache.current.has(key)) {
+      new google.maps.MaxZoomService()
+        .getMaxZoomAtLatLng(p.center)
+        .then((r) => {
+          maxZoomCache.current.set(key, r.zoom);
+          capZoom();
+        })
+        .catch(() => maxZoomCache.current.set(key, 21));
+    }
+
     if (pts.length >= 2) {
       const bounds = new google.maps.LatLngBounds();
       pts.forEach((pt) => bounds.extend(pt));
       map.fitBounds(bounds, padding);
-      google.maps.event.addListenerOnce(map, "idle", () => {
-        if ((map.getZoom() ?? 0) > 21) map.setZoom(21); // satellite imagery tops out around here
-      });
+      google.maps.event.addListenerOnce(map, "idle", capZoom);
     } else {
       map.setZoom(20);
       map.panTo(p.center);
@@ -300,6 +321,7 @@ export default function Planner() {
           mapTypeControl: false,
           clickableIcons: false,
           gestureHandling: "greedy",
+          isFractionalZoomEnabled: true, // lets "fit the lot" land between whole zoom steps
           zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
         });
         mapRef.current = map;
@@ -446,6 +468,14 @@ export default function Planner() {
       return () => window.clearTimeout(t);
     }
   }, [activeVersion, ready, fitToHome]);
+
+  // Re-fit when the panel is expanded or collapsed.
+  useEffect(() => {
+    const a = activeRef.current;
+    if (!ready || !a) return;
+    const t = window.setTimeout(() => fitToHome(a), 60);
+    return () => window.clearTimeout(t);
+  }, [panelOpen, ready, fitToHome]);
 
   // ---------- Spotlight the open lot ----------
 
@@ -867,6 +897,20 @@ export default function Planner() {
                 All homes
               </button>
             )}
+            {active && !tracing && (
+              <button
+                type="button"
+                className={styles.recenterButton}
+                onClick={() => fitToHome(active)}
+                aria-label="Re-center on this home"
+                title="Re-center"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+                  <circle cx="12" cy="12" r="3.5" fill="none" stroke="currentColor" strokeWidth="2" />
+                  <path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
 
             {ready && !active && (
               <div className={styles.hint}>
@@ -891,7 +935,10 @@ export default function Planner() {
 
             {/* Right: the open home */}
             {active && (
-              <section className={styles.inspector} aria-label="Home details">
+              <section
+                className={`${styles.inspector} ${panelOpen ? "" : styles.inspectorCollapsed}`}
+                aria-label="Home details"
+              >
                 <div className={styles.inspectorHead}>
                   <div className={styles.inspectorTitle}>
                     <input
@@ -902,6 +949,25 @@ export default function Planner() {
                     />
                     <span className={styles.subtle}>{active.address ?? "Address unknown"}</span>
                   </div>
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    onClick={() => setPanelOpen((o) => !o)}
+                    aria-label={panelOpen ? "Collapse panel" : "Expand panel"}
+                    aria-expanded={panelOpen}
+                    title={panelOpen ? "Collapse" : "Expand"}
+                  >
+                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+                      <path
+                        d={panelOpen ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
                   <button type="button" className={styles.iconButton} onClick={closeActive} aria-label="Close">
                     ×
                   </button>

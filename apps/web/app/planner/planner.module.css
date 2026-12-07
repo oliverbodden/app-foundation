@@ -567,3 +567,44 @@
   .focus .stage { padding-left: 8px; }
   .backButton { top: 10px; left: 10px; }
 }
+
+/* ---------- Full-screen work mode ---------- */
+
+.focus { grid-template-rows: 0 minmax(0, 1fr) 0; }
+.focus .topbar,
+.focus .statusbar { visibility: hidden; overflow: hidden; border: 0; padding: 0; }
+.focus .stage { padding: 10px; }
+.focus .mapFrame { border-radius: 18px; }
+
+.recenterButton {
+  position: absolute;
+  top: 14px;
+  left: 150px;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(31, 41, 55, 0.16);
+}
+.recenterButton:hover { background: var(--accent-soft); color: var(--accent); }
+
+.inspector { width: 340px; }
+.inspectorCollapsed { bottom: auto; }
+.inspectorCollapsed .statGrid,
+.inspectorCollapsed .inspectorBody,
+.inspectorCollapsed .inspectorFoot { display: none; }
+.inspectorCollapsed .inspectorHead { padding-bottom: 14px; }
+
+@media (max-width: 860px) {
+  .focus .stage { padding: 6px; }
+  .focus .mapFrame { border-radius: 14px; }
+  .recenterButton { top: 10px; left: 138px; }
+  .inspector { width: auto; }
+  .inspectorCollapsed { top: auto; }
+}
