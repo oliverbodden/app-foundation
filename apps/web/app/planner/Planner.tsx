@@ -52,6 +52,7 @@ export default function Planner() {
   const libsRef = useRef<MapsLibs | null>(null);
   const geocoderRef = useRef<google.maps.Geocoder | null>(null);
   const lotPolyRef = useRef<google.maps.Polygon | null>(null);
+  const lotPathRef = useRef<google.maps.MVCArray<google.maps.LatLng> | null>(null);
   const itemPolysRef = useRef(new Map<string, google.maps.Polygon>());
   const tracingRef = useRef(false);
 
@@ -68,8 +69,7 @@ export default function Planner() {
 
   // ---------- Map setup ----------
 
-  const watchLotPath = useCallback((poly: google.maps.Polygon) => {
-    const path = poly.getPath();
+  const watchLotPath = useCallback((path: google.maps.MVCArray<google.maps.LatLng>) => {
     const sync = () => setLot(pathToLatLngs(path));
     path.addListener("insert_at", sync);
     path.addListener("set_at", sync);
@@ -105,9 +105,14 @@ export default function Planner() {
         mapRef.current = map;
         geocoderRef.current = new libs.Geocoder();
 
+        // Give the outline an explicit (possibly empty) path so there's always
+        // something to add corners to and listen on.
+        const lotPath = new libs.MVCArray<google.maps.LatLng>(
+          (saved?.lot ?? []).map((p) => new libs.LatLng(p.lat, p.lng)),
+        );
         const lotPoly = new libs.Polygon({
           map,
-          paths: saved?.lot ?? [],
+          paths: [lotPath], // a list holding one outline, so an empty outline isn't ambiguous
           strokeColor: "#facc15",
           strokeWeight: 3,
           fillColor: "#facc15",
@@ -117,11 +122,12 @@ export default function Planner() {
           zIndex: 1,
         });
         lotPolyRef.current = lotPoly;
-        watchLotPath(lotPoly);
+        lotPathRef.current = lotPath;
+        watchLotPath(lotPath);
 
         map.addListener("click", (e: google.maps.MapMouseEvent) => {
           if (tracingRef.current && e.latLng) {
-            lotPoly.getPath().push(e.latLng);
+            lotPath.push(e.latLng);
           } else {
             setSelectedId(null);
           }
@@ -216,7 +222,7 @@ export default function Planner() {
     const poly = lotPolyRef.current;
     if (!poly) return;
     if (lot.length > 0 && !window.confirm("Start over and trace a new lot outline?")) return;
-    poly.getPath().clear();
+    lotPathRef.current?.clear();
     setLot([]);
     setSelectedId(null);
     tracingRef.current = true;
@@ -231,12 +237,12 @@ export default function Planner() {
   }
 
   function undoPoint() {
-    const path = lotPolyRef.current?.getPath();
+    const path = lotPathRef.current;
     if (path && path.getLength() > 0) path.pop();
   }
 
   function clearLot() {
-    lotPolyRef.current?.getPath().clear();
+    lotPathRef.current?.clear();
     setLot([]);
   }
 

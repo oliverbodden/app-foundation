@@ -11,6 +11,8 @@ export type MapsLibs = {
   Map: typeof google.maps.Map;
   Polygon: typeof google.maps.Polygon;
   Geocoder: typeof google.maps.Geocoder;
+  MVCArray: typeof google.maps.MVCArray;
+  LatLng: typeof google.maps.LatLng;
 };
 
 const TIMEOUT_MS = 20_000;
@@ -27,9 +29,16 @@ const AUTH_MESSAGE =
   "and Geocoding API are enabled, and the key allows this website (https://*.vercel.app/*).";
 
 async function importLibs(g: typeof google): Promise<MapsLibs> {
+  const core = (await g.maps.importLibrary("core")) as google.maps.CoreLibrary;
   const maps = (await g.maps.importLibrary("maps")) as google.maps.MapsLibrary;
   const geocoding = (await g.maps.importLibrary("geocoding")) as google.maps.GeocodingLibrary;
-  return { Map: maps.Map, Polygon: maps.Polygon, Geocoder: geocoding.Geocoder };
+  return {
+    Map: maps.Map,
+    Polygon: maps.Polygon,
+    Geocoder: geocoding.Geocoder,
+    MVCArray: core.MVCArray,
+    LatLng: core.LatLng,
+  };
 }
 
 export function loadGoogleMaps(apiKey: string): Promise<MapsLibs> {
