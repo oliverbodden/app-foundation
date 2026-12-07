@@ -461,11 +461,12 @@ export default function Planner() {
 
     // Auto-select the house at that address.
     let candidates: Building[] = [];
+    let outlinesFailed = false;
     try {
       candidates = await fetchBuildings(boundsAround(loc, 90));
       addBuildings(candidates);
     } catch {
-      // Outline service unavailable; fall through to a plan without an outline.
+      outlinesFailed = true; // fall through to a plan without an outline
     }
     const best = candidates
       .map((b) => ({ b, d: distanceToPolygonFt(b.outline, loc) }))
@@ -474,7 +475,11 @@ export default function Planner() {
       void openBuilding(best.b, formatted);
     } else {
       openProject(draftProject({ center: loc, address: formatted, name: formatted.split(",")[0] }));
-      setNotice("No house outline is mapped here yet, so this plan has no outline. You can still trace the lot and add items.");
+      setNotice(
+        outlinesFailed
+          ? "House outlines couldn't be loaded right now, so this plan has no outline yet. You can still trace the lot and add items."
+          : "No house outline is mapped here yet, so this plan has no outline. You can still trace the lot and add items.",
+      );
     }
   }
 
@@ -649,6 +654,8 @@ export default function Planner() {
               onChange={(e) => setAddress(e.target.value)}
               placeholder="Search an address"
               aria-label="Address"
+              name="address"
+              autoComplete="street-address"
               disabled={!ready}
             />
             <button type="submit" className={styles.primary} disabled={!ready}>

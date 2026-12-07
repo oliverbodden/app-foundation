@@ -1,44 +1,30 @@
-// Building outlines from OpenStreetMap, via the public Overpass API.
-// Google Maps doesn't expose house outlines, but OSM has them for most US
-// neighborhoods (often imported from Microsoft's building footprints).
+// Building outlines from OpenStreetMap, fetched through our own /api/buildings
+// route (Overpass blocks many direct browser requests).
 
 import { centroid, type LatLng } from "@app/shared";
 
 export type Building = { ref: string; outline: LatLng[]; center: LatLng };
 export type Bounds = { south: number; west: number; north: number; east: number };
 
-const ENDPOINTS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
-
-type OverpassWay = { type: "way"; id: number; geometry?: { lat: number; lon: number }[] };
+// Snap boxes to a ~100 m grid so nearby views share the same cached response.
+const SNAP = 0.001;
+const down = (n: number) => Math.floor(n / SNAP) * SNAP;
+const up = (n: number) => Math.ceil(n / SNAP) * SNAP;
 
 export async function fetchBuildings(b: Bounds, signal?: AbortSignal): Promise<Building[]> {
-  const bbox = [b.south, b.west, b.north, b.east].map((n) => n.toFixed(6)).join(",");
-  const query = `[out:json][timeout:20];way["building"](${bbox});out geom;`;
-  let lastError: unknown;
-
-  for (const url of ENDPOINTS) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        body: new URLSearchParams({ data: query }),
-        signal,
-      });
-      if (!res.ok) throw new Error(`Overpass ${res.status}`);
-      const json = (await res.json()) as { elements: OverpassWay[] };
-      return json.elements
-        .filter((el) => el.type === "way" && el.geometry && el.geometry.length >= 4)
-        .map((el) => {
-          const pts = el.geometry!.map((g) => ({ lat: g.lat, lng: g.lon }));
-          // OSM closes rings by repeating the first point; drop the duplicate.
-          const outline = pts.slice(0, pts.length - 1);
-          return { ref: `osm:way/${el.id}`, outline, center: centroid(outline) };
-        });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      lastError = e;
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("Couldn't load building outlines");
+  const params = new URLSearchParams({
+    s: down(b.south).toFixed(3),
+    w: down(b.west).toFixed(3),
+    n: up(b.north).toFixed(3),
+    e: up(b.east).toFixed(3),
+  });
+  const res = await fetch(`/api/buildings?${params}`, { signal });
+  if (!res.ok) throw new Error(`Outlines unavailable (${res.status})`);
+  const json = (await res.json()) as { buildings: { id: number; outline: [number, number][] }[] };
+  return json.buildings.map((bld) => {
+    const outline = bld.outline.map(([lat, lng]) => ({ lat, lng }));
+    return { ref: `osm:way/${bld.id}`, outline, center: centroid(outline) };
+  });
 }
 
 /** A small box around a point, about `meters` in each direction. */

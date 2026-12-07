@@ -302,7 +302,8 @@
 
 /* ---------- Map stage ---------- */
 
-.stage { padding: 8px 20px 20px 4px; min-width: 0; min-height: 0; }
+/* max-width/margin reset: the starter's global `main` rule would otherwise collapse the map */
+.stage { padding: 8px 20px 20px 4px; min-width: 0; min-height: 0; max-width: none; margin: 0; width: auto; }
 .mapFrame {
   position: relative;
   height: 100%;
