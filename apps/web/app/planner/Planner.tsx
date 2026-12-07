@@ -14,7 +14,7 @@ import {
   type LatLng,
   type PlannerItem,
 } from "@app/shared";
-import { loadGoogleMaps } from "@/lib/googleMaps";
+import { loadGoogleMaps, onMapsAuthFailure, type MapsLibs } from "@/lib/googleMaps";
 import styles from "./planner.module.css";
 
 const API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
@@ -49,6 +49,7 @@ const pathToLatLngs = (path: google.maps.MVCArray<google.maps.LatLng>): LatLng[]
 export default function Planner() {
   const mapDiv = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
+  const libsRef = useRef<MapsLibs | null>(null);
   const geocoderRef = useRef<google.maps.Geocoder | null>(null);
   const lotPolyRef = useRef<google.maps.Polygon | null>(null);
   const itemPolysRef = useRef(new Map<string, google.maps.Polygon>());
@@ -78,15 +79,17 @@ export default function Planner() {
   useEffect(() => {
     if (!API_KEY) return;
     let cancelled = false;
+    onMapsAuthFailure((msg) => !cancelled && setError(msg));
 
     loadGoogleMaps(API_KEY)
-      .then((g) => {
+      .then((libs) => {
         if (cancelled || !mapDiv.current) return;
+        libsRef.current = libs;
         const saved = loadSaved();
         const view = saved?.view ?? DEFAULT_VIEW;
         viewRef.current = view;
 
-        const map = new g.maps.Map(mapDiv.current, {
+        const map = new libs.Map(mapDiv.current, {
           center: view.center,
           zoom: view.zoom,
           mapTypeId: "satellite",
@@ -100,9 +103,9 @@ export default function Planner() {
           gestureHandling: "greedy",
         });
         mapRef.current = map;
-        geocoderRef.current = new g.maps.Geocoder();
+        geocoderRef.current = new libs.Geocoder();
 
-        const lotPoly = new g.maps.Polygon({
+        const lotPoly = new libs.Polygon({
           map,
           paths: saved?.lot ?? [],
           strokeColor: "#facc15",
@@ -145,13 +148,14 @@ export default function Planner() {
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map) return;
+    const libs = libsRef.current;
+    if (!ready || !map || !libs) return;
     const polys = itemPolysRef.current;
 
     for (const item of items) {
       let poly = polys.get(item.id);
       if (!poly) {
-        poly = new google.maps.Polygon({ map, draggable: true, zIndex: 2 });
+        poly = new libs.Polygon({ map, draggable: true, zIndex: 2 });
         const id = item.id;
         const p = poly;
         poly.addListener("mousedown", () => setSelectedId(id));
@@ -301,7 +305,9 @@ export default function Planner() {
             </span>
           </div>
         )}
-        {!ready && !error && <div className={styles.loading}>Loading map…</div>}
+        {!ready && (
+          <div className={styles.loading}>{error ? <p className={styles.mapError}>{error}</p> : "Loading map…"}</div>
+        )}
       </div>
 
       <aside className={styles.panel}>
