@@ -608,3 +608,21 @@
   .inspector { width: auto; }
   .inspectorCollapsed { top: auto; }
 }
+
+/* ---------- Item labels on the map ---------- */
+
+.itemLabel {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f2937;
+  font: 600 11.5px/1.3 var(--font-warm, "DM Sans"), system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.itemLabelSelected { background: #e11d48; color: #ffffff; }
+
+.quickRow { display: flex; flex-wrap: wrap; gap: 6px; }

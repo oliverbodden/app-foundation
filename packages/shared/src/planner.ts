@@ -200,6 +200,96 @@ export function distanceToPolygonFt(poly: LatLng[], p: LatLng): number {
   return mToFt(best);
 }
 
+// ---------- Fitting items to the property ----------
+
+const norm360 = (d: number) => ((d % 360) + 360) % 360;
+
+/**
+ * The direction the property "faces": bearing (0–89°, clockwise from north) of
+ * its longest edge, folded into one quadrant. Items rotated by this line up
+ * with the house and lot lines.
+ */
+export function layoutAngleDeg(poly: LatLng[]): number {
+  if (poly.length < 2) return 0;
+  const o = poly[0];
+  const pts = poly.map((p) => toLocal(p, o));
+  let best = 0;
+  let angle = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len > best) {
+      best = len;
+      angle = (Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI; // clockwise from north
+    }
+  }
+  return Math.round(norm360(angle) % 90);
+}
+
+function segmentsCross(a: XY, b: XY, c: XY, d: XY): boolean {
+  const cross = (p: XY, q: XY, r: XY) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = cross(c, d, a);
+  const d2 = cross(c, d, b);
+  const d3 = cross(a, b, c);
+  const d4 = cross(a, b, d);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function polysOverlap(a: XY[], b: XY[]): boolean {
+  for (let i = 0; i < a.length; i++) {
+    for (let j = 0; j < b.length; j++) {
+      if (segmentsCross(a[i], a[(i + 1) % a.length], b[j], b[(j + 1) % b.length])) return true;
+    }
+  }
+  return pointInPolygon(a[0], b) || pointInPolygon(b[0], a);
+}
+
+/**
+ * Best open spot for an item: fully inside the lot, clear of the house and
+ * other items, preferring the roomiest part of the yard. Returns null when
+ * nothing fits.
+ */
+export function findOpenSpot(
+  item: PlannerItem,
+  lot: LatLng[],
+  obstacles: LatLng[][],
+  stepFt = 3,
+): LatLng | null {
+  if (lot.length < 3) return null;
+  const o = lot[0];
+  const L = lot.map((p) => toLocal(p, o));
+  const obs = obstacles.filter((ob) => ob.length >= 3).map((ob) => ob.map((p) => toLocal(p, o)));
+  const xs = L.map((p) => p.x);
+  const ys = L.map((p) => p.y);
+  const step = ftToM(stepFt);
+  const margin = ftToM(1.5); // keep a little gap from lot lines and other things
+
+  const edgesOf = (poly: XY[]) => poly.map((p, i) => [p, poly[(i + 1) % poly.length]] as const);
+  const lotEdges = edgesOf(L);
+  const obsEdges = obs.flatMap(edgesOf);
+
+  let best: { c: XY; score: number } | null = null;
+  for (let x = Math.min(...xs); x <= Math.max(...xs); x += step) {
+    for (let y = Math.min(...ys); y <= Math.max(...ys); y += step) {
+      const center = fromLocal({ x, y }, o);
+      const C = itemCorners({ ...item, center }).map((p) => toLocal(p, o));
+      if (!C.every((c) => pointInPolygon(c, L))) continue;
+      if (obs.some((ob) => polysOverlap(C, ob))) continue;
+      // Clearance: how far the item sits from lot lines and obstacles.
+      let clear = Infinity;
+      for (const c of C) {
+        for (const [a, b] of lotEdges) clear = Math.min(clear, pointSegmentDist(c, a, b));
+        for (const [a, b] of obsEdges) clear = Math.min(clear, pointSegmentDist(c, a, b));
+      }
+      if (clear < margin) continue;
+      const score = Math.min(clear, ftToM(12)); // past ~12 ft, extra room doesn't matter
+      if (!best || score > best.score + 1e-6) best = { c: { x, y }, score };
+    }
+  }
+  return best ? fromLocal(best.c, o) : null;
+}
+
 export function newItem(type: string, center: LatLng): PlannerItem {
   const p = presetFor(type);
   return {

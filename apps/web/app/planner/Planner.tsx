@@ -8,7 +8,9 @@ import {
   deleteProject,
   draftProject,
   edgeLengthsFt,
+  findOpenSpot,
   itemCorners,
+  layoutAngleDeg,
   listProjects,
   newItem,
   perimeterFt,
@@ -48,6 +50,46 @@ const fmt = (n: number, digits = 0) =>
 const pathToLatLngs = (path: google.maps.MVCArray<google.maps.LatLng>): LatLng[] =>
   path.getArray().map((p) => ({ lat: p.lat(), lng: p.lng() }));
 
+// Name + size labels drawn on the map over each item (created after Maps loads).
+type ItemLabel = google.maps.OverlayView & { update(pos: LatLng, text: string, selected: boolean): void };
+let LabelClass: (new (pos: LatLng, text: string) => ItemLabel) | null = null;
+function makeLabel(pos: LatLng, text: string): ItemLabel {
+  if (!LabelClass) {
+    class Label extends google.maps.OverlayView {
+      private div = document.createElement("div");
+      constructor(
+        private pos: LatLng,
+        text: string,
+      ) {
+        super();
+        this.div.className = styles.itemLabel;
+        this.div.textContent = text;
+      }
+      onAdd() {
+        this.getPanes()?.floatPane.appendChild(this.div);
+      }
+      draw() {
+        const pt = this.getProjection()?.fromLatLngToDivPixel(new google.maps.LatLng(this.pos.lat, this.pos.lng));
+        if (pt) {
+          this.div.style.left = `${pt.x}px`;
+          this.div.style.top = `${pt.y}px`;
+        }
+      }
+      onRemove() {
+        this.div.remove();
+      }
+      update(pos: LatLng, text: string, selected: boolean) {
+        this.pos = pos;
+        this.div.textContent = text;
+        this.div.classList.toggle(styles.itemLabelSelected, selected);
+        this.draw();
+      }
+    }
+    LabelClass = Label;
+  }
+  return new LabelClass(pos, text);
+}
+
 function readView() {
   try {
     const raw = window.localStorage.getItem(VIEW_KEY);
@@ -74,6 +116,7 @@ export default function Planner() {
   const lotPolyRef = useRef<google.maps.Polygon | null>(null);
   const footprintPolyRef = useRef<google.maps.Polygon | null>(null);
   const itemPolysRef = useRef(new Map<string, google.maps.Polygon>());
+  const itemLabelsRef = useRef(new Map<string, ItemLabel>());
   const buildingPolysRef = useRef(new Map<string, google.maps.Polygon>());
   const buildingsRef = useRef(new Map<string, Building>());
   const parcelsRef = useRef(new Map<string, Parcel>());
@@ -526,6 +569,11 @@ export default function Planner() {
         const id = item.id;
         const p = poly;
         poly.addListener("mousedown", () => setSelectedItemId(id));
+        poly.addListener("drag", () => {
+          const label = itemLabelsRef.current.get(id);
+          const it = activeRef.current?.items.find((x) => x.id === id);
+          if (label && it) label.update(centroid(pathToLatLngs(p.getPath())), `${it.label} · ${it.widthFt}×${it.lengthFt}`, true);
+        });
         poly.addListener("dragend", () => {
           const center = centroid(pathToLatLngs(p.getPath()));
           editItems((prev) => prev.map((it) => (it.id === id ? { ...it, center } : it)));
@@ -542,12 +590,21 @@ export default function Planner() {
         strokeWeight: selected ? 3 : 1.5,
         clickable: !tracing,
       });
+      let label = itemLabelsRef.current.get(item.id);
+      if (!label) {
+        label = makeLabel(item.center, "");
+        label.setMap(map);
+        itemLabelsRef.current.set(item.id, label);
+      }
+      label.update(item.center, `${item.label} · ${item.widthFt}×${item.lengthFt}`, selected);
     }
     for (const [id, poly] of polys) {
       if (!items.some((it) => it.id === id)) {
         google.maps.event.clearInstanceListeners(poly);
         poly.setMap(null);
         polys.delete(id);
+        itemLabelsRef.current.get(id)?.setMap(null);
+        itemLabelsRef.current.delete(id);
       }
     }
   }, [active?.items, selectedItemId, ready, tracing, editItems]);
@@ -661,14 +718,56 @@ export default function Planner() {
   function addItem(type: string) {
     if (!active) return;
     const c = mapRef.current?.getCenter();
-    const center = c ? { lat: c.lat(), lng: c.lng() } : active.center;
-    const item = newItem(type, center); // appears in the middle of the map; drag it into place
+    const mapCenter = c ? { lat: c.lat(), lng: c.lng() } : active.center;
+    // Line it up with the house (or lot), then find open room in the yard.
+    const angle = layoutAngleDeg(active.footprint.length >= 3 ? active.footprint : active.lot);
+    const item = { ...newItem(type, mapCenter), rotationDeg: angle };
+    const obstacles = [active.footprint, ...active.items.map(itemCorners)];
+    let spot = findOpenSpot(item, active.lot, obstacles);
+    if (!spot) {
+      // Try it turned 90° before giving up.
+      const turned = { ...item, rotationDeg: (angle + 90) % 360 };
+      spot = findOpenSpot(turned, active.lot, obstacles);
+      if (spot) item.rotationDeg = turned.rotationDeg;
+    }
+    if (spot) item.center = spot;
+    else if (active.lot.length >= 3) setNotice(`No open space fits a ${item.widthFt}×${item.lengthFt} ft ${item.label.toLowerCase()} on this lot; it's placed in the middle so you can adjust it.`);
     editItems((prev) => [...prev, item]);
     setSelectedItemId(item.id);
   }
 
   function updateSelected(patch: Partial<PlannerItem>) {
     editItems((prev) => prev.map((it) => (it.id === selectedItemId ? { ...it, ...patch } : it)));
+  }
+
+  const layoutAngle = active ? layoutAngleDeg(active.footprint.length >= 3 ? active.footprint : active.lot) : 0;
+
+  /** Snap a rotation to the house's angle (any of its four directions) when within 4°. */
+  function snapToLayout(deg: number): number {
+    for (let k = 0; k < 4; k++) {
+      const target = (layoutAngle + k * 90) % 360;
+      const diff = Math.abs(((deg - target + 540) % 360) - 180);
+      if (diff <= 4) return target;
+    }
+    return deg;
+  }
+
+  function alignSelected() {
+    const it = active?.items.find((x) => x.id === selectedItemId);
+    if (!it) return;
+    // Keep its current quarter-turn, just square it up with the house.
+    const quarter = Math.round(((it.rotationDeg - layoutAngle + 360) % 360) / 90) % 4;
+    updateSelected({ rotationDeg: (layoutAngle + quarter * 90) % 360 });
+  }
+
+  function moveSelectedToOpenSpot() {
+    if (!active) return;
+    const it = active.items.find((x) => x.id === selectedItemId);
+    if (!it) return;
+    const obstacles = [active.footprint, ...active.items.filter((x) => x.id !== it.id).map(itemCorners)];
+    const spot = findOpenSpot(it, active.lot, obstacles);
+    if (spot) updateSelected({ center: spot });
+    else setNotice(`No open space fits this ${it.label.toLowerCase()} at its current size and angle.`);
   }
 
   function duplicateSelected() {
@@ -989,6 +1088,11 @@ export default function Planner() {
                 </div>
 
                 <div className={styles.inspectorBody}>
+                  {notice && (
+                    <p className={styles.notice} role="status">
+                      {notice}
+                    </p>
+                  )}
                   <div className={styles.block}>
                     <div className={styles.blockHead}>
                       <h3>Lot</h3>
@@ -1088,9 +1192,24 @@ export default function Planner() {
                           min={0}
                           max={359}
                           value={selectedItem.rotationDeg}
-                          onChange={(e) => updateSelected({ rotationDeg: Number(e.target.value) })}
+                          onChange={(e) => updateSelected({ rotationDeg: snapToLayout(Number(e.target.value)) })}
                         />
                       </label>
+                      <div className={styles.quickRow}>
+                        <button
+                          type="button"
+                          className={styles.ghost}
+                          onClick={() => updateSelected({ rotationDeg: (selectedItem.rotationDeg + 90) % 360 })}
+                        >
+                          Rotate 90°
+                        </button>
+                        <button type="button" className={styles.ghost} onClick={alignSelected}>
+                          Align to house
+                        </button>
+                        <button type="button" className={styles.ghost} onClick={moveSelectedToOpenSpot} disabled={active.lot.length < 3}>
+                          Find open spot
+                        </button>
+                      </div>
                       <p className={styles.subtle}>
                         {fmt(selectedItem.widthFt * selectedItem.lengthFt)} ft²
                         {sb &&
