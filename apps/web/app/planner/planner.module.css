@@ -200,7 +200,7 @@
 
 .body {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   min-height: 0;
   position: relative;
 }
@@ -209,8 +209,11 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  width: 300px;
   padding: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
+  transition: width 0.22s ease, padding 0.22s ease, opacity 0.18s ease;
   background: var(--panel);
 }
 
@@ -532,3 +535,35 @@
 /* Two-line rows read better with soft corners than full pills */
 .homeRow, .itemRow { border-radius: 14px; }
 .homeText strong { color: var(--ink); }
+
+/* ---------- Focus view: a home is open ---------- */
+
+.focus .sidebar { width: 0; padding-left: 0; padding-right: 0; opacity: 0; pointer-events: none; }
+.focus .stage { padding-left: 20px; }
+
+.backButton {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(31, 41, 55, 0.16);
+}
+.backButton:hover { background: var(--accent-soft); color: var(--accent); }
+
+@media (max-width: 860px) {
+  .sidebar { width: min(86vw, 340px); }
+  .focus .sidebar { width: min(86vw, 340px); padding: 16px; opacity: 1; pointer-events: auto; }
+  .focus .stage { padding-left: 8px; }
+  .backButton { top: 10px; left: 10px; }
+}

@@ -81,6 +81,8 @@ export default function Planner() {
   const fetchAbortRef = useRef<AbortController | null>(null);
   const tracingRef = useRef(false);
   const syncingLotRef = useRef(false); // true while we load a lot into the map ourselves
+  const maskRef = useRef<google.maps.Polygon | null>(null); // dims everything outside the open lot
+  const prevViewRef = useRef<{ center: LatLng; zoom: number } | null>(null); // where "Back" returns to
 
   // ---------- State ----------
   const [ready, setReady] = useState(false);
@@ -187,7 +189,13 @@ export default function Planner() {
 
   // ---------- Opening homes ----------
 
-  const openProject = useCallback((p: Project, opts: { pan?: boolean } = {}) => {
+  const openProject = useCallback((p: Project) => {
+    // Remember the browsing view the first time a home is opened, for "Back".
+    const map = mapRef.current;
+    if (!activeRef.current && map && !prevViewRef.current) {
+      const c = map.getCenter();
+      if (c) prevViewRef.current = { center: { lat: c.lat(), lng: c.lng() }, zoom: map.getZoom() ?? 18 };
+    }
     setActive(p);
     setActiveVersion((v) => v + 1);
     setDirty(p.id === null);
@@ -195,9 +203,28 @@ export default function Planner() {
     setSelectedItemId(null);
     setDrawerOpen(false);
     setNotice(null);
-    if (opts.pan && mapRef.current) {
-      mapRef.current.panTo(p.center);
-      if ((mapRef.current.getZoom() ?? 0) < 19) mapRef.current.setZoom(20);
+  }, []);
+
+  /** Zoom the map so the home's lot, house and items fill the space next to the panel. */
+  const fitToHome = useCallback((p: Project) => {
+    const map = mapRef.current;
+    if (!map) return;
+    const pts = [...p.lot, ...p.footprint, ...p.items.map((i) => i.center)];
+    const mobile = window.matchMedia("(max-width: 860px)").matches;
+    const h = mapDiv.current?.getBoundingClientRect().height ?? 600;
+    const padding = mobile
+      ? { top: 64, left: 20, right: 20, bottom: Math.round(h * 0.66) }
+      : { top: 76, left: 40, right: 412, bottom: 40 };
+    if (pts.length >= 2) {
+      const bounds = new google.maps.LatLngBounds();
+      pts.forEach((pt) => bounds.extend(pt));
+      map.fitBounds(bounds, padding);
+      google.maps.event.addListenerOnce(map, "idle", () => {
+        if ((map.getZoom() ?? 0) > 21) map.setZoom(21); // satellite imagery tops out around here
+      });
+    } else {
+      map.setZoom(20);
+      map.panTo(p.center);
     }
   }, []);
 
@@ -290,7 +317,7 @@ export default function Planner() {
           fillOpacity: 0.08,
           editable: true,
           clickable: true,
-          zIndex: 3,
+          zIndex: 4,
         });
         const syncLot = () => {
           if (syncingLotRef.current) return;
@@ -309,6 +336,15 @@ export default function Planner() {
           strokeWeight: 3,
           fillColor: COLORS.accent,
           fillOpacity: 0.18,
+          clickable: false,
+          zIndex: 3,
+        });
+
+        // Spotlight: a dark veil with a hole where the open lot is.
+        maskRef.current = new libs.Polygon({
+          strokeOpacity: 0,
+          fillColor: "#111827",
+          fillOpacity: 0.5,
           clickable: false,
           zIndex: 2,
         });
@@ -404,7 +440,45 @@ export default function Planner() {
     footprintPolyRef.current?.setPaths(a?.footprint ?? []);
     tracingRef.current = false;
     setTracing(false);
-  }, [activeVersion, ready]);
+    if (a) {
+      // Wait for the sidebar to slide away so the map has its final size.
+      const t = window.setTimeout(() => fitToHome(a), 260);
+      return () => window.clearTimeout(t);
+    }
+  }, [activeVersion, ready, fitToHome]);
+
+  // ---------- Spotlight the open lot ----------
+
+  useEffect(() => {
+    const mask = maskRef.current;
+    const map = mapRef.current;
+    if (!ready || !mask || !map) return;
+    const lot = active?.lot ?? [];
+    if (!active || tracing || lot.length < 3) {
+      mask.setMap(null);
+      return;
+    }
+    const lats = lot.map((p) => p.lat);
+    const lngs = lot.map((p) => p.lng);
+    const pad = 0.05;
+    const [n, s2, e, w] = [Math.max(...lats) + pad, Math.min(...lats) - pad, Math.max(...lngs) + pad, Math.min(...lngs) - pad];
+    const outer = [
+      { lat: n, lng: w },
+      { lat: n, lng: e },
+      { lat: s2, lng: e },
+      { lat: s2, lng: w },
+    ]; // clockwise
+    // The hole must wind the other way (counter-clockwise).
+    let signed = 0;
+    for (let i = 0; i < lot.length; i++) {
+      const a = lot[i];
+      const b = lot[(i + 1) % lot.length];
+      signed += a.lng * b.lat - b.lng * a.lat;
+    }
+    const hole = signed < 0 ? [...lot].reverse() : lot;
+    mask.setPaths([outer, hole]);
+    mask.setMap(map);
+  }, [active, tracing, ready]);
 
   // ---------- Draw items for the open home ----------
 
@@ -418,7 +492,7 @@ export default function Planner() {
     for (const item of items) {
       let poly = polys.get(item.id);
       if (!poly) {
-        poly = new libs.Polygon({ map, draggable: true, zIndex: 4 });
+        poly = new libs.Polygon({ map, draggable: true, zIndex: 5 });
         const id = item.id;
         const p = poly;
         poly.addListener("mousedown", () => setSelectedItemId(id));
@@ -610,6 +684,16 @@ export default function Planner() {
     setDirty(false);
     setSelectedItemId(null);
     setSaveState(dbReady ? "saved" : "offline");
+    // Back to where the user was browsing, once the sidebar has slid back in.
+    const prev = prevViewRef.current;
+    prevViewRef.current = null;
+    const map = mapRef.current;
+    if (prev && map) {
+      window.setTimeout(() => {
+        map.setZoom(prev.zoom);
+        map.panTo(prev.center);
+      }, 260);
+    }
   }
 
   // ---------- Derived values ----------
@@ -655,7 +739,7 @@ export default function Planner() {
   // ---------- Render ----------
 
   return (
-    <div className={styles.app}>
+    <div className={`${styles.app} ${active ? styles.focus : ""}`}>
       {/* Top navigation */}
       <header className={styles.topbar}>
         <a href="/planner" className={styles.brand}>
@@ -667,10 +751,14 @@ export default function Planner() {
           Lot Planner
         </a>
         <nav className={styles.nav}>
-          <button type="button" className={styles.navLinkActive}>
+          <button type="button" className={styles.navLinkActive} onClick={() => active && closeActive()}>
             Map
           </button>
-          <button type="button" className={styles.navLink} onClick={() => setDrawerOpen((o) => !o)}>
+          <button
+            type="button"
+            className={styles.navLink}
+            onClick={() => (active ? closeActive() : setDrawerOpen((o) => !o))}
+          >
             My homes{projects.length ? ` (${projects.length})` : ""}
           </button>
         </nav>
@@ -726,7 +814,7 @@ export default function Planner() {
                     <button
                       type="button"
                       className={`${styles.homeRow} ${active?.id === p.id ? styles.homeRowActive : ""}`}
-                      onClick={() => openProject(p, { pan: true })}
+                      onClick={() => openProject(p)}
                     >
                       <span className={styles.homeIcon} aria-hidden>
                         ⌂
@@ -770,6 +858,15 @@ export default function Planner() {
               </div>
             )}
             {ready && mapError && <div className={styles.mapToast}>{mapError}</div>}
+
+            {active && !tracing && (
+              <button type="button" className={styles.backButton} onClick={closeActive}>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>
+                  <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                All homes
+              </button>
+            )}
 
             {ready && !active && (
               <div className={styles.hint}>
