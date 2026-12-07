@@ -112,7 +112,8 @@ export default function Planner() {
         );
         const lotPoly = new libs.Polygon({
           map,
-          paths: [lotPath], // a list holding one outline, so an empty outline isn't ambiguous
+          // A list holding one outline, so an empty outline isn't ambiguous.
+          paths: new libs.MVCArray<google.maps.MVCArray<google.maps.LatLng>>([lotPath]),
           strokeColor: "#facc15",
           strokeWeight: 3,
           fillColor: "#facc15",
