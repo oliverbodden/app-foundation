@@ -22,7 +22,7 @@ Template for a new entry (copy above the newest one):
 **Try it:** Vercel preview link
 -->
 
-## 2026-12-08 · Release notes start here (this PR)
+## 2026-12-08 · Release notes start here (PR #2)
 
 **What you can do now**
 - Follow the project's progress in this file. Every pull request adds a short entry.
