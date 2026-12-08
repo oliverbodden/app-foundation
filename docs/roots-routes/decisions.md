@@ -2,6 +2,7 @@
 
 Newest first. One line per decision: date, what, why. Add to this whenever a future session needs to know.
 
+- 2026-12-08: Work is tracked in `RELEASE_NOTES.md`: one plain-language entry per PR, newest first (Oliver's request).
 - 2026-12-08: Repo is the shared memory between Claude Code and claude.ai: `CLAUDE.md` + `docs/roots-routes/`.
 - 2026-12-08: Building moves to Claude Code; product/design stays in claude.ai (design canvas).
 - 2026-12-08: Family data requires a real account; guests (anonymous sign-in) can only browse built-in ideas.
