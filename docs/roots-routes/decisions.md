@@ -1,0 +1,16 @@
+# Decisions log
+
+Newest first. One line per decision: date, what, why. Add to this whenever a future session needs to know.
+
+- 2026-12-08: Repo is the shared memory between Claude Code and claude.ai: `CLAUDE.md` + `docs/roots-routes/`.
+- 2026-12-08: Building moves to Claude Code; product/design stays in claude.ai (design canvas).
+- 2026-12-08: Family data requires a real account; guests (anonymous sign-in) can only browse built-in ideas.
+- 2026-12-08: AI notes are encrypted server-side (AES-256-GCM, key in the server function's secrets), not end-to-end.
+  Why: the AI step reads plaintext on the server anyway, so E2EE added complexity without much protection in v1.
+  E2EE (device keys, approval, rotation) is a v2 option.
+- 2026-12-08: Schema reviewed by 3 independent reviewers + 1 on encryption; agreed fixes applied (family_id on every
+  table with composite FKs, idempotent points/unlocks, text+check instead of enums, invites, consent tracking).
+- 2026-12-08: v1 schema applied to Supabase dev on branch `feature/roots-routes`.
+- 2026-12-07: Logo mark = solid sprout (S2), single color `#16a34a`; wordmark in Fraunces. Main lockup not chosen yet.
+- 2026-12-07: Name = Roots & Routes; vocabulary "plant a root" / "set a route".
+- 2026-12-07: Lot planner dropped (parked on `feature/lot-planner`).
