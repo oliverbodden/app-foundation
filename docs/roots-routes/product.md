@@ -39,4 +39,4 @@ Canvas: https://claude.ai/artifact/SQ4viSjcMEqEUwuVNUCMU7
 ## v1 scope
 
 Family + invites, AI notes (server-encrypted), the root/route loop, points and rewards.
-Later: quests, connection ideas, insights, nudges (tables designed, not yet migrated).
+Later: quests, connection ideas, insights, nudges (tables on dev since 2026-12-08; no screens yet).

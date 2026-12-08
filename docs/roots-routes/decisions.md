@@ -2,6 +2,13 @@
 
 Newest first. One line per decision: date, what, why. Add to this whenever a future session needs to know.
 
+- 2026-12-08: Full schema on dev (quests, suggestions/roots to plant, insights, nudges, point values, family points).
+  Assumptions from the schema review's recommendations, pending Oliver's OK: (1) points go once to the family and
+  separately to each person who went; (2) rewards are milestones that stay unlocked, points are never spent;
+  (3) kids use a parent's phone in v1; (4) account is created at "Get started", before the AI chat.
+  Also assumed: weekly streak bonus goes to the family only; family level = 1 + stamps / 4; weeks are ISO weeks in UTC.
+- 2026-12-08: Sample families seeded on dev only; demo logins use @example.com and a dev password kept out of the repo
+  (the repo is public). `/data` in the web app is a read-only viewer that signs in as a family member.
 - 2026-12-08: Work is tracked in `RELEASE_NOTES.md`: one plain-language entry per PR, newest first (Oliver's request).
 - 2026-12-08: Repo is the shared memory between Claude Code and claude.ai: `CLAUDE.md` + `docs/roots-routes/`.
 - 2026-12-08: Building moves to Claude Code; product/design stays in claude.ai (design canvas).
