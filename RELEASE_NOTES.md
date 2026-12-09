@@ -22,6 +22,22 @@ Template for a new entry (copy above the newest one):
 **Try it:** Vercel preview link
 -->
 
+## 2026-12-09 · Open the app in Expo Go (PR #6)
+
+**What you can do now**
+- Open the phone app in Expo Go from the App Store or Play Store. From a computer with the repo: `npm install`,
+  add `apps/mobile/.env` (copy `.env.example`, use the dev Supabase URL and key), run `npm run mobile:tunnel`,
+  then scan the QR code with your phone's camera (iPhone) or with Expo Go (Android).
+
+**Behind the scenes**
+- Upgraded the phone app from Expo SDK 54 to SDK 58 (React Native 0.88, React 19.3), the only version store
+  Expo Go opens. The web app moved to React 19.3 too so both share one copy.
+
+**Not yet**
+- A standalone app in the stores (that needs an Expo/EAS account and store accounts).
+
+**Database:** none.
+
 ## 2026-12-09 · Open the phone app from a link (PR #5)
 
 **What you can do now**
