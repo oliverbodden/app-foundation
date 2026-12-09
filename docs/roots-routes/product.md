@@ -36,6 +36,11 @@ Points, stamps, quests and insights count both, and nudges suggest whichever the
 
 Canvas: https://claude.ai/artifact/SQ4viSjcMEqEUwuVNUCMU7
 
+## Built so far (phone app)
+
+Everyday loop: Today, Ideas, plan (Set a route / Plant a root), Stamp + celebration, Passport. Screenshots in
+`docs/roots-routes/screens/`. Data code in `packages/shared/src/loop.ts`.
+
 ## v1 scope
 
 Family + invites, AI notes (server-encrypted), the root/route loop, points and rewards.

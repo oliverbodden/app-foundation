@@ -22,6 +22,40 @@ Template for a new entry (copy above the newest one):
 **Try it:** Vercel preview link
 -->
 
+## 2026-12-09 · The everyday loop in the phone app (PR #4)
+
+**What you can do now**
+- Open the phone app, sign in as a sample parent (Maya, Dan, Priya or Grace) and use the everyday loop on the
+  dev sample data:
+  - **Today:** pick "Plant a root" or "Set a route", say how much time, budget and energy you have, see your
+    streak, active quests and what's coming up.
+  - **Ideas:** three picks that fit right now, with "Why it fits" from the family's suggestions and their votes.
+    Shuffle for three more. Too-far places sink to the bottom.
+  - **Set a route / plant a root:** choose who's going (kids and pets on the parent's phone) and when, then see the
+    plan with directions, a "Bring" checklist and a tip.
+  - **Stamp it:** "We did it!" asks who went, one line to remember it by, and "Would you do it again?". The
+    celebration shows the points everyone earned, the streak, quest progress and any reward that just unlocked.
+  - **Passport:** family level, roots planted and routes set, streak, next reward, points for the family and each
+    person, stamps by category and recent memories.
+- Screenshots: `docs/roots-routes/screens/`.
+
+**Behind the scenes**
+- The loop's data code lives in the shared package (`packages/shared/src/loop.ts`), so the web app can reuse it.
+- The app never writes points: stamping inserts one row and the database awards points, quest steps, the streak
+  bonus and reward unlocks, then the app reads back what happened. Checked on dev as Maya (row-level security on):
+  a Siesta Key stamp gave +50 to the family and to each person who went, +30 for Summer of Beaches (now 3 of 5),
+  and nothing for Bo the dog. That test was rolled back.
+- Sign-in is remembered on the phone. The app uses the brand fonts (Fraunces, DM Sans) and the canvas colors.
+- The app can also run in a browser (`npx expo start --web`), which is how the screenshots were taken.
+
+**Not yet**
+- Sign up and "create your family" (comes with onboarding), photos on stamps, voting on ideas, the Quests and
+  Rewards screens, Add to calendar, nudges. Drive times are estimates from the family's rounded home point.
+
+**Database:** none (uses the dev schema and sample data from PR #3).
+**Try it:** in `apps/mobile`, copy `.env.example` to `.env` with the dev project's URL and anon key, run
+`npm run mobile:tunnel` from the repo root and open it in Expo Go. Ask for the dev password in the project thread.
+
 ## 2026-12-08 · Full database, sample families and a data viewer (PR #3)
 
 **What you can do now**
