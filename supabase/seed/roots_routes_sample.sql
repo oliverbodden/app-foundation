@@ -3,7 +3,7 @@
 --
 -- Three families, each covering different journey scenarios:
 --   Rivera  (Lakewood Ranch): the design canvas family. Maya + Dan, Liam (10), Evan (7), Bo the dog.
---            3 months of stamps, a 4-week streak, active quests (Summer of Beaches 2/5, Sunday dinners 3/4,
+--            3 months of stamps, a 7-week streak, active quests (Summer of Beaches 2/5, Sunday dinners 3/4,
 --            new foods 1/3, Liam's pick), rewards (one unlocked this week), ideas with votes, roots to plant,
 --            parent insights, nudges, consents for photos/calendar/location, family-wide facts.
 --   Patel   (Sarasota): just signed up. Priya, partner invite pending, Mira (4) not set up yet, Mango the cat.
@@ -509,7 +509,7 @@ where family_id = 'f0000000-0000-4000-8000-000000000003';
 insert into public.insights (family_id, kind, title, body, status, value_tag, member_id, period_start) values
   ('f0000000-0000-4000-8000-000000000003', 'value', 'Generosity', 'Strong: food bank and a beach cleanup.', 'strong', 'generosity', null, '2026-12-01'),
   ('f0000000-0000-4000-8000-000000000003', 'balance', 'Streak', 'Your streak ended 2 weeks ago. One small root this week restarts it.', 'gap', null, null, '2026-12-01'),
-  ('f0000000-0000-4000-8000-000000000003', 'one_on_one', 'Tobi 1:1', 'No one-on-one with Tobi yet.', 'gap', 'a0000000-0000-4000-8000-000000000302', '2026-12-01');
+  ('f0000000-0000-4000-8000-000000000003', 'one_on_one', 'Tobi 1:1', 'No one-on-one with Tobi yet.', 'gap', null, 'a0000000-0000-4000-8000-000000000302', '2026-12-01');
 insert into public.connection_scores (family_id, month, score) values
   ('f0000000-0000-4000-8000-000000000003', '2026-09-01', 66), ('f0000000-0000-4000-8000-000000000003', '2026-10-01', 70),
   ('f0000000-0000-4000-8000-000000000003', '2026-11-01', 63), ('f0000000-0000-4000-8000-000000000003', '2026-12-01', 55);

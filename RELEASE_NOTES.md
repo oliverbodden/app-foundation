@@ -40,6 +40,7 @@ Template for a new entry (copy above the newest one):
 - Stamping does all the scoring in the database: points, quest progress, streak bonus and reward unlocks.
   The sample data was loaded through that same logic, so the numbers you see are what it computed.
 - Parents can no longer attach a login to a family member directly; that only happens through sign-up or an invite.
+- A small follow-up fix lets an idea have no value tag (found while loading the sample data).
 
 **Assumptions you can change**
 - Points go once to the family and separately to each person who went.
@@ -49,8 +50,8 @@ Template for a new entry (copy above the newest one):
 **Not yet**
 - No real app screens; the viewer is read-only. The AI notes server function isn't built.
 
-**Database:** applied to dev, plus sample data on dev. Not on prod.
-**Try it:** Vercel preview link, then `/data`
+**Database:** two migrations applied to dev, plus sample data on dev. Not on prod.
+**Try it:** https://app-foundation-git-claude-project-thread-z32ngy-oliver-d94f.vercel.app/data
 
 ## 2026-12-08 · Release notes start here (PR #2)
 
