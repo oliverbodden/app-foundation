@@ -2,6 +2,8 @@
 
 Newest first. One line per decision: date, what, why. Add to this whenever a future session needs to know.
 
+- 2026-12-09: The phone app's browser build is served by the web app at `/app` on every Vercel preview, so the app can
+  be tried from a phone link. Expo Go from the stores only supports the newest SDK (58); upgrading from 54 is next.
 - 2026-12-09: Everyday loop built in the phone app (Today, Ideas, plan, Stamp, Passport) on the dev sample data.
   Ideas rank the family's open suggestions and the library by the "Right now we have…" choices (soft scoring, so there
   are always three; a place past the family's max drive sinks). Kids and pets are picked on the parent's phone; pets

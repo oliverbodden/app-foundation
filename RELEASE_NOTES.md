@@ -22,6 +22,24 @@ Template for a new entry (copy above the newest one):
 **Try it:** Vercel preview link
 -->
 
+## 2026-12-09 · Open the phone app from a link (PR #5)
+
+**What you can do now**
+- Open the phone app in your phone's browser: add `/app` to any Vercel preview link of the web app (for example
+  the preview link on this PR). Sign in as a sample parent with the dev password. No installs needed.
+- Every future PR gets the same link, so you can try changes before merging.
+
+**Behind the scenes**
+- The web app's build now also builds the phone app for the browser and serves it at `/app`, using the same
+  Supabase settings as the preview (the dev database).
+
+**Not yet**
+- Expo Go: the version in the app stores only opens apps on the newest Expo version, and ours is older. Upgrading
+  is the next PR.
+
+**Database:** none.
+**Try it:** the Vercel preview link on this PR, plus `/app`.
+
 ## 2026-12-09 · The everyday loop in the phone app (PR #4)
 
 **What you can do now**
