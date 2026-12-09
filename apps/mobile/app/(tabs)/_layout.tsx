@@ -1,10 +1,10 @@
 import { Tabs } from "expo-router";
-import { Platform } from "react-native";
+import { Platform, type ColorValue } from "react-native";
 import { Icon, type IconName } from "../../components/Icon";
 import { colors, fonts } from "../../lib/theme";
 
 function tabIcon(name: IconName) {
-  return ({ color }: { color: string }) => <Icon name={name} color={color} size={22} />;
+  return ({ color }: { color: ColorValue }) => <Icon name={name} color={String(color)} size={22} />;
 }
 
 export default function TabsLayout() {

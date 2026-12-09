@@ -2,6 +2,8 @@
 
 Newest first. One line per decision: date, what, why. Add to this whenever a future session needs to know.
 
+- 2026-12-09: Phone app upgraded to Expo SDK 58 (React Native 0.88, React 19.3; web on React 19.3 too) so store
+  Expo Go can open it. Keep the SDK current: store Expo Go drops older SDKs.
 - 2026-12-09: The phone app's browser build is served by the web app at `/app` on every Vercel preview, so the app can
   be tried from a phone link. Expo Go from the stores only supports the newest SDK (58); upgrading from 54 is next.
 - 2026-12-09: Everyday loop built in the phone app (Today, Ideas, plan, Stamp, Passport) on the dev sample data.
