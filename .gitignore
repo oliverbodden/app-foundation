@@ -16,3 +16,6 @@ apps/mobile/android/
 
 .DS_Store
 *.tsbuildinfo
+
+# Phone app browser build served by the web app (apps/web/scripts/build-phone-app.mjs)
+apps/web/public/app/

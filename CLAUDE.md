@@ -17,7 +17,7 @@ Don't merge it or build on it.
 
 ```
 apps/web/          Next.js 16 (App Router), deployed on Vercel
-apps/mobile/       Expo SDK 54 + expo-router (iOS/Android)
+apps/mobile/       Expo SDK 58 + expo-router (iOS/Android)
 packages/shared/   @app/shared: types, data access, validation used by both apps
 supabase/migrations/  Database schema; the source of truth for the DB
 docs/roots-routes/    Product, brand, schema notes and the decisions log (start here)
@@ -38,8 +38,10 @@ npm install
 npm run web          # web dev server
 npm run mobile       # Expo (use mobile:tunnel from a cloud environment)
 npm run typecheck    # all workspaces
-npm run build:web
+npm run build:web    # also builds the phone app for the browser, served at /app
 ```
+
+Every Vercel preview serves the phone app at `<preview-url>/app` (built by `apps/web/scripts/build-phone-app.mjs`).
 
 ## Environments
 
