@@ -46,6 +46,9 @@ export default function Home() {
     <main>
       <h1>App Foundation</h1>
       <p className="muted">Web · Next.js — same data and logic as the mobile app.</p>
+      <p>
+        <a href="/data">Browse the Roots &amp; Routes sample data →</a>
+      </p>
 
       {!db ? (
         <p className="muted">

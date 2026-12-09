@@ -15,3 +15,34 @@ ul { list-style: none; padding: 0; }
 li { background: #fff; border-radius: 8px; padding: 12px; margin-bottom: 8px; cursor: pointer; }
 li.done { text-decoration: line-through; color: #999; }
 .error { color: #b00020; }
+
+/* Data viewer (/data) */
+.viewer { max-width: 1200px; margin: 32px auto; padding: 0 16px; }
+.viewer.narrow { max-width: 560px; }
+.viewer h2 { font-size: 18px; margin: 28px 0 8px; }
+.viewer h3 { font-size: 16px; margin: 0 0 4px; }
+.viewer select { padding: 10px 12px; border: 1px solid #ccc; border-radius: 8px; font-size: 15px; background: #fff; }
+.viewer button.secondary { background: #fff; color: #111; border: 1px solid #ccc; }
+.v-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.v-actions { display: flex; gap: 8px; align-items: center; }
+.v-signin { flex-direction: column; }
+.v-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 8px; }
+.v-tabs button { background: #fff; color: #333; border: 1px solid #ddd; padding: 6px 12px; font-size: 14px; }
+.v-tabs button.on { background: #16a34a; color: #fff; border-color: #16a34a; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
+.card { background: #fff; border-radius: 12px; padding: 14px; }
+.card-value { font-size: 26px; font-weight: 700; }
+.card-label { color: #666; font-size: 13px; }
+.table-wrap { overflow-x: auto; background: #fff; border-radius: 12px; padding: 4px 8px; }
+.table-wrap table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.table-wrap th { text-align: left; color: #666; font-weight: 600; padding: 8px 6px; border-bottom: 1px solid #eee; white-space: nowrap; }
+.table-wrap td { padding: 6px; border-bottom: 1px solid #f2f2f2; vertical-align: top; }
+.small { font-size: 12px; }
+.quest { background: #fff; border-radius: 12px; padding: 14px; margin: 10px 0; }
+.quest p { margin: 6px 0; }
+.pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #eee; color: #444; vertical-align: middle; }
+.pill.root { background: #dcfce7; color: #166534; }
+.pill.route { background: #ccfbf1; color: #115e59; }
+.progress { position: relative; height: 18px; background: #f1f5f9; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+.progress > div { height: 100%; background: #16a34a; }
+.progress span { position: absolute; inset: 0; text-align: center; font-size: 11px; line-height: 18px; color: #111; }

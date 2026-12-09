@@ -1,14 +1,21 @@
 {
   "expo": {
-    "name": "App Foundation",
+    "name": "Roots & Routes",
     "slug": "app-foundation",
     "scheme": "appfoundation",
     "version": "0.1.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "automatic",
-    "plugins": ["expo-router"],
-    "ios": { "supportsTablet": true },
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-router",
+      "expo-font"
+    ],
+    "ios": {
+      "supportsTablet": true
+    },
     "android": {},
-    "web": { "bundler": "metro" }
+    "web": {
+      "bundler": "metro"
+    }
   }
 }

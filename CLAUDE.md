@@ -27,6 +27,7 @@ docs/roots-routes/    Product, brand, schema notes and the decisions log (start 
 - Brand (logo, colors, fonts): `docs/roots-routes/brand.md`
 - Database: `docs/roots-routes/schema.md` (summary) and `supabase/migrations/` (truth)
 - Decisions log: `docs/roots-routes/decisions.md` (append, newest first)
+- Release notes: `RELEASE_NOTES.md` (one entry per PR, newest first)
 - Design canvas (journey, logo, lockups, schema diagram), claude.ai only:
   https://claude.ai/artifact/SQ4viSjcMEqEUwuVNUCMU7
 
@@ -63,6 +64,8 @@ Both Supabase projects are shared with the parked lot planner for now (free plan
   AI with zero retention. Saves must pass the version they started from (`commit_context_revision`).
 - **Kids' data:** no exact locations, no raw photos except ones attached to a stamp, consent per child and source.
 - Use the product's language in UI copy: "Plant a root", "Set a route", "Passport", "Stamp".
+- **Release notes.** Every PR adds an entry at the top of `RELEASE_NOTES.md`, in plain language for a non-developer:
+  what you can do now, behind the scenes, not yet, and which database it touched. Use the template in that file.
 
 ## Handing off between Claude Code and claude.ai
 
