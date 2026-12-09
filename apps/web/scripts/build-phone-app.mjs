@@ -11,7 +11,7 @@ const mobile = resolve(web, "../mobile");
 const out = resolve(web, "public/app");
 
 rmSync(out, { recursive: true, force: true });
-execSync(`npx expo export --platform web --output-dir "${out}"`, {
+execSync(`npx --no-install expo export --platform web --output-dir "${out}"`, {
   cwd: mobile,
   stdio: "inherit",
   env: {
